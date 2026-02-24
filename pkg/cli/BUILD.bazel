@@ -482,6 +482,7 @@ go_test(
         "//pkg/sql/sem/catconstants",
         "//pkg/sql/sessiondata",
         "//pkg/storage",
+        "//pkg/storage/enginepb",
         "//pkg/storage/fs",
         "//pkg/storage/storageconfig",
         "//pkg/testutils",
