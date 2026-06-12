@@ -27,7 +27,6 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/security/username"
 	"github.com/cockroachdb/cockroach/pkg/settings/cluster"
 	"github.com/cockroachdb/cockroach/pkg/sql"
-	"github.com/cockroachdb/cockroach/pkg/sql/catalog/bootstrap"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/catalogkeys"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/descpb"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/descs"
@@ -120,9 +119,10 @@ func doTestSchemaChangeGCJob(t *testing.T, dropItem DropItem, ttlTime TTLTime) {
 		sqlDB.Exec(t, "ALTER TABLE my_other_table CONFIGURE ZONE USING gc.ttlseconds = 1")
 	}
 
-	myDBID := descpb.ID(bootstrap.TestingUserDescID(4))
-	myTableID := descpb.ID(bootstrap.TestingUserDescID(6))
-	myOtherTableID := descpb.ID(bootstrap.TestingUserDescID(7))
+	var myDBID, myTableID, myOtherTableID descpb.ID
+	sqlDB.QueryRow(t, `SELECT id FROM system.namespace WHERE name = 'my_db' AND "parentID" = 0`).Scan(&myDBID)
+	sqlDB.QueryRow(t, `SELECT c.id FROM system.namespace c JOIN system.namespace p ON c."parentID" = p.id WHERE c.name = 'my_table' AND p.name = 'my_db'`).Scan(&myTableID)
+	sqlDB.QueryRow(t, `SELECT c.id FROM system.namespace c JOIN system.namespace p ON c."parentID" = p.id WHERE c.name = 'my_other_table' AND p.name = 'my_db'`).Scan(&myOtherTableID)
 
 	var myTableDesc *tabledesc.Mutable
 	var myOtherTableDesc *tabledesc.Mutable
