@@ -516,3 +516,16 @@ WHERE
   ol_o_id IN (19, 20, 21) AND ol_o_id >= 20
 ----
 6463  20
+
+# Regression test for multiSpanGenerator bug (#171596) when multiple inequality
+# constraints exist on the same bound direction (e.g. k >= 1 AND k >= 0).
+statement ok
+CREATE TABLE t171596_0 (c0 BOOL AS (true) STORED UNIQUE, c1 INT, PRIMARY KEY(c0, c1));
+CREATE TABLE t171596_1 (k INT PRIMARY KEY);
+INSERT INTO t171596_0 (c1) VALUES (1);
+INSERT INTO t171596_1 VALUES (0)
+
+query empty
+SELECT t171596_1.k FROM t171596_0, t171596_1
+WHERE t171596_1.k BETWEEN SYMMETRIC 0 AND (t171596_0.c0::INT8)
+AND t171596_1.k >= 1

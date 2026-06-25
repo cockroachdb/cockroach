@@ -275,6 +275,13 @@ func (g *defaultSpanGenerator) close(ctx context.Context) {
 	*g = defaultSpanGenerator{}
 }
 
+// inequalityBound pairs an expression for one side of an inequality constraint
+// with a flag indicating whether the bound is inclusive.
+type inequalityBound struct {
+	expr      tree.TypedExpr
+	inclusive bool
+}
+
 // multiSpanGenerator is the joinReaderSpanGenerator used when each lookup will
 // scan multiple spans in the index. This is the case when some of the index
 // columns can take on multiple constant values. For example, the
@@ -305,11 +312,19 @@ type multiSpanGenerator struct {
 	inequalityInfo struct {
 		// colIdx is the index of the lookup column that is constrained to a range.
 		// It is set to -1 if no lookup column is constrained by an inequality.
-		colIdx                       int
-		colTyp                       *types.T
-		startInclusive, endInclusive bool
-		start, end                   tree.TypedExpr
+		colIdx int
+		colTyp *types.T
+		// starts and ends hold the bound expressions for the inequality.
+		// Multiple bounds in the same direction arise when the lookup
+		// expression contains redundant constraints (e.g. x >= 1 AND x >= 3).
+		// At span-generation time the tightest bound is chosen (maximum start,
+		// minimum end).
+		starts []inequalityBound
+		ends   []inequalityBound
 	}
+
+	evalCtx    *eval.Context
+	datumAlloc tree.DatumAlloc
 
 	spanIDHelper
 
@@ -382,6 +397,7 @@ func (g *multiSpanGenerator) init(
 	fetchedOrdToIndexKeyOrd util.FastIntMap,
 	memAcc *mon.BoundAccount,
 ) (spansCanOverlap bool, _ error) {
+	g.evalCtx = evalCtx
 	g.spanBuilder.InitWithFetchSpec(evalCtx, codec, fetchSpec)
 	g.spanSplitter = span.MakeSplitterWithFamilyIDs(len(fetchSpec.KeyFullColumns()), splitFamilyIDs)
 	g.numInputCols = numInputCols
@@ -594,22 +610,26 @@ func (g *multiSpanGenerator) fillInIndexColInfos(expr tree.TypedExpr) error {
 		if lval != nil {
 			g.inequalityInfo.colTyp = lval.ResolvedType()
 			if t.Operator.Symbol == treecmp.LT || t.Operator.Symbol == treecmp.LE {
-				g.inequalityInfo.start = lval
-				g.inequalityInfo.startInclusive = t.Operator.Symbol == treecmp.LE
+				g.inequalityInfo.starts = append(g.inequalityInfo.starts, inequalityBound{
+					expr: lval, inclusive: t.Operator.Symbol == treecmp.LE,
+				})
 			} else {
-				g.inequalityInfo.end = lval
-				g.inequalityInfo.endInclusive = t.Operator.Symbol == treecmp.GE
+				g.inequalityInfo.ends = append(g.inequalityInfo.ends, inequalityBound{
+					expr: lval, inclusive: t.Operator.Symbol == treecmp.GE,
+				})
 			}
 		}
 
 		if rval != nil {
 			g.inequalityInfo.colTyp = rval.ResolvedType()
 			if t.Operator.Symbol == treecmp.LT || t.Operator.Symbol == treecmp.LE {
-				g.inequalityInfo.end = rval
-				g.inequalityInfo.endInclusive = t.Operator.Symbol == treecmp.LE
+				g.inequalityInfo.ends = append(g.inequalityInfo.ends, inequalityBound{
+					expr: rval, inclusive: t.Operator.Symbol == treecmp.LE,
+				})
 			} else {
-				g.inequalityInfo.start = rval
-				g.inequalityInfo.startInclusive = t.Operator.Symbol == treecmp.GE
+				g.inequalityInfo.starts = append(g.inequalityInfo.starts, inequalityBound{
+					expr: rval, inclusive: t.Operator.Symbol == treecmp.GE,
+				})
 			}
 		}
 
@@ -642,8 +662,13 @@ func (g *multiSpanGenerator) generateNonNullSpans(
 
 	// Hoist inequality lookup out of loop if we have one.
 	var startBound, endBound *rowenc.EncDatum
+	var startInclusive, endInclusive bool
 	if g.inequalityInfo.colIdx != -1 {
-		startBound, endBound = g.getInequalityBounds(row)
+		var err error
+		startBound, endBound, startInclusive, endInclusive, err = g.getInequalityBounds(ctx, row)
+		if err != nil {
+			return roachpb.Spans{}, err
+		}
 	}
 
 	// Build spans for each row.
@@ -656,7 +681,8 @@ func (g *multiSpanGenerator) generateNonNullSpans(
 		} else {
 			s, containsNull, filterRow, err = g.spanBuilder.SpanFromEncDatumsWithRange(
 				ctx, indexKeyRow, len(g.indexColInfos), startBound, endBound,
-				g.inequalityInfo.startInclusive, g.inequalityInfo.endInclusive, g.inequalityInfo.colTyp)
+				startInclusive, endInclusive, g.inequalityInfo.colTyp,
+			)
 		}
 
 		if err != nil {
@@ -719,13 +745,14 @@ func (g *multiSpanGenerator) generateSpans(
 	return g.scratchSpans, g.scratchSpanIDs, nil
 }
 
-// getInequalityBounds returns the start and end bounds for the index column
-// that is constrained by a range expression. If either the start or end is
-// unconstrained, the corresponding bound is nil.
+// getInequalityBounds returns the tightest start and end bounds for the index
+// column constrained by range expressions. When multiple bounds constrain the
+// same side of the range, the tightest is chosen (maximum start, minimum end).
+// If either side is unconstrained, the corresponding bound is nil.
 func (g *multiSpanGenerator) getInequalityBounds(
-	row []rowenc.EncDatum,
-) (start, end *rowenc.EncDatum) {
-	getBound := func(expr tree.TypedExpr) *rowenc.EncDatum {
+	ctx context.Context, row []rowenc.EncDatum,
+) (start, end *rowenc.EncDatum, startInclusive, endInclusive bool, _ error) {
+	resolveBound := func(expr tree.TypedExpr) *rowenc.EncDatum {
 		switch t := expr.(type) {
 		case tree.Datum:
 			return &rowenc.EncDatum{Datum: t}
@@ -734,9 +761,49 @@ func (g *multiSpanGenerator) getInequalityBounds(
 		}
 		return nil
 	}
-	start = getBound(g.inequalityInfo.start)
-	end = getBound(g.inequalityInfo.end)
-	return start, end
+
+	// pickTightest selects the tightest bound from a slice. For start bounds
+	// (wantMax=true), picks the maximum; for end bounds (wantMax=false), picks
+	// the minimum. When two bounds are equal, an exclusive bound is tighter.
+	pickTightest := func(
+		bounds []inequalityBound, wantMax bool,
+	) (best *rowenc.EncDatum, bestInclusive bool, err error) {
+		for i := range bounds {
+			resolved := resolveBound(bounds[i].expr)
+			if resolved == nil {
+				continue
+			}
+			if best == nil {
+				best = resolved
+				bestInclusive = bounds[i].inclusive
+				continue
+			}
+			cmp, err := best.Compare(ctx, g.inequalityInfo.colTyp, &g.datumAlloc, g.evalCtx, resolved)
+			if err != nil {
+				return nil, false, err
+			}
+			// For start bounds we want the max; for end bounds the min.
+			if (wantMax && cmp < 0) || (!wantMax && cmp > 0) {
+				best = resolved
+				bestInclusive = bounds[i].inclusive
+			} else if cmp == 0 && !bounds[i].inclusive {
+				// Equal values: exclusive is tighter.
+				bestInclusive = false
+			}
+		}
+		return best, bestInclusive, nil
+	}
+
+	var err error
+	start, startInclusive, err = pickTightest(g.inequalityInfo.starts, true /* wantMax */)
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	end, endInclusive, err = pickTightest(g.inequalityInfo.ends, false /* wantMax */)
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	return start, end, startInclusive, endInclusive, nil
 }
 
 func (g *multiSpanGenerator) close(ctx context.Context) {
