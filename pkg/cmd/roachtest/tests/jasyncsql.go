@@ -91,47 +91,48 @@ func registerJasyncSQL(r registry.Registry) {
 
 		t.Status("running jasyncsql test suite")
 
+		// jasync-sql at the pinned commit builds with Kotlin 1.4.20, whose compiler
+		// reflects into JDK internals that Java 16+ blocks by default (throwing
+		// InaccessibleObjectException). Pin JAVA_HOME to the Java 11 JDK installed
+		// above so the Gradle wrapper doesn't pick up a newer system-default JDK.
 		_ = c.RunE(
 			ctx,
 			option.WithNodes(node),
-			`cd /mnt/data1/jasync-sql && PGHOST=localhost PGUSER=test_admin PGPORT={pgport:1} PGDATABASE=defaultdb ./gradlew :postgresql-async:test`,
+			`cd /mnt/data1/jasync-sql && export JAVA_HOME="$(echo /usr/lib/jvm/java-11-openjdk-*)" && PGHOST=localhost PGUSER=test_admin PGPORT={pgport:1} PGDATABASE=defaultdb ./gradlew :postgresql-async:test`,
 		)
-
-		_ = c.RunE(ctx, option.WithNodes(node), `mkdir -p ~/logs/report/jasyncsql-results`)
 
 		t.Status("making test directory")
 
-		_ = c.RunE(ctx, option.WithNodes(node),
-			`mkdir -p ~/logs/report/jasyncsql-results`,
-		)
-
-		t.Status("collecting the test results")
-
 		if err := repeatRunE(
-			ctx,
-			t,
-			c,
-			node,
-			"copy test result files",
-			`cp /mnt/data1/jasync-sql/postgresql-async/build/test-results/test/*.xml ~/logs/report/jasyncsql-results -a`,
+			ctx, t, c, node,
+			"create test results directory",
+			`mkdir -p ~/logs/report/jasyncsql-results`,
 		); err != nil {
 			t.Fatal(err)
 		}
 
-		// Load all test results
+		t.Status("collecting the test results")
+
+		// Confirm the build produced result files before copying them. The `ls` is
+		// wrapped in `|| true` so it exits cleanly when nothing matches.
 		result, err := repeatRunWithDetailsSingleNode(
-			ctx,
-			c,
-			t,
-			node,
-			"get list of test files",
-			`ls /mnt/data1/jasync-sql/postgresql-async/build/test-results/test/*xml`,
+			ctx, c, t, node,
+			"list test result files",
+			`ls /mnt/data1/jasync-sql/postgresql-async/build/test-results/test/*xml 2>/dev/null || true`,
 		)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(result.Stdout) == 0 {
-			t.Fatal("could not find any test result files")
+			t.Fatal("no jasyncsql test result files found; the gradle build likely failed")
+		}
+
+		if err := repeatRunE(
+			ctx, t, c, node,
+			"copy test result files",
+			`cp /mnt/data1/jasync-sql/postgresql-async/build/test-results/test/*.xml ~/logs/report/jasyncsql-results -a`,
+		); err != nil {
+			t.Fatal(err)
 		}
 
 		parseAndSummarizeJavaORMTestsResults(
