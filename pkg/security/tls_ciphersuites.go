@@ -90,7 +90,16 @@ func OldCipherSuites() []uint16 {
 // tlsRestrictConfiguration holds the cipher-restrict check applied to inbound
 // TLS connections. A configuration is immutable once constructed;
 // SetTLSCipherSuitesConfigured installs a new instance.
+//
+// It exposes two shapes of the same check:
+//   - verifyFn inspects an already-negotiated tls.ConnectionState and drives no
+//     I/O. It is meant for tls.Config.VerifyConnection, where the handshake is
+//     driven by the stdlib (net/http) with its own timeout.
+//   - restrictFn drives the handshake itself (bounded by tlsHandshakeTimeout)
+//     and then applies verifyFn. It is meant for callers that hold a net.Conn
+//     before any handshake has run (pgwire, gRPC/DRPC creds).
 type tlsRestrictConfiguration struct {
+	verifyFn   func(cs tls.ConnectionState) (error net.Error)
 	restrictFn func(*tls.Conn) (error net.Error)
 }
 
@@ -176,10 +185,20 @@ func configureTLSRestrict(ciphers []string) {
 		return
 	}
 
-	// The closure captures ciphers at configuration time (never mutated after)
-	// and runs lock-free on every inbound connection, so it must not read state
+	// The closures capture ciphers at configuration time (never mutated after)
+	// and run lock-free on every inbound connection, so they must not read state
 	// a concurrent reconfiguration could mutate. tlsHandshakeTimeout is exempt:
 	// it is set once at init and not reconfigured at runtime.
+	verifyFn := func(cs tls.ConnectionState) (error net.Error) {
+		cName, ok := getCipherNameFromID(cs.CipherSuite)
+		if !ok {
+			return &cipherRestrictError{errors.Errorf("cipher id %v does not match implemented tls ciphers", cs.CipherSuite)}
+		}
+		if !slices.Contains(ciphers, cName) {
+			return &cipherRestrictError{errors.Newf("presented cipher %s not in allowed cipher suite list", redact.SafeString(cName))}
+		}
+		return
+	}
 	restrictFn := func(tlsConn *tls.Conn) (error net.Error) {
 		if !tlsConn.ConnectionState().HandshakeComplete {
 			// Clear the deadline afterward so it does not leak into the serving
@@ -198,17 +217,9 @@ func configureTLSRestrict(ciphers []string) {
 				return nil //nolint:returnerrcheck
 			}
 		}
-		selectedCipherID := tlsConn.ConnectionState().CipherSuite
-		cName, ok := getCipherNameFromID(selectedCipherID)
-		if !ok {
-			return &cipherRestrictError{errors.Errorf("cipher id %v does match implemented tls ciphers", selectedCipherID)}
-		}
-		if !slices.Contains(ciphers, cName) {
-			return &cipherRestrictError{errors.Newf("presented cipher %s not in allowed cipher suite list", redact.SafeString(cName))}
-		}
-		return
+		return verifyFn(tlsConn.ConnectionState())
 	}
-	tlsRestrictConfig.Store(&tlsRestrictConfiguration{restrictFn: restrictFn})
+	tlsRestrictConfig.Store(&tlsRestrictConfiguration{verifyFn: verifyFn, restrictFn: restrictFn})
 }
 
 // TLSCipherRestrict restricts the cipher suites used for tls connections to
@@ -225,6 +236,24 @@ var TLSCipherRestrict = func(conn net.Conn) (err net.Error) {
 	// tls.Listener or post applying tls.Server on the incoming connection
 	tlsConn, _ := conn.(*tls.Conn)
 	return cfg.restrictFn(tlsConn)
+}
+
+// VerifyTLSCipherAllowed checks that the negotiated cipher suite in an
+// already-completed handshake is in the configured allowlist. It is intended
+// for use as a tls.Config.VerifyConnection callback, where the standard library
+// drives (and bounds) the handshake itself; unlike TLSCipherRestrict it never
+// drives a handshake. It returns nil when no allowlist is configured.
+var VerifyTLSCipherAllowed = func(cs tls.ConnectionState) error {
+	cfg := tlsRestrictConfig.Load()
+	if cfg == nil {
+		// No cipher allowlist is configured.
+		return nil
+	}
+	// Avoid returning a typed-nil net.Error inside a non-nil error interface.
+	if err := cfg.verifyFn(cs); err != nil {
+		return err
+	}
+	return nil
 }
 
 // cipherRestrictError implements net.Error interface so that we can override

@@ -76,6 +76,17 @@ func newUIServerTLSConfig(settings TLSSettings, certPEM, keyPEM []byte) (*tls.Co
 		)
 	}
 
+	// Enforce the configured cipher-suite allowlist during the handshake itself,
+	// rather than driving a separate eager handshake on the HTTP accept path.
+	// This keeps the check per-connection (the handshake is driven and bounded
+	// by net/http) so a stalled peer cannot serialize new HTTP connections. The
+	// indirection through the package-level VerifyTLSCipherAllowed var keeps the
+	// check hookable in tests and picks up allowlist changes made after this
+	// config is built and cached.
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		return VerifyTLSCipherAllowed(cs)
+	}
+
 	// Should we disable session resumption? This may break forward secrecy.
 	// cfg.SessionTicketsDisabled = true
 	return cfg, nil

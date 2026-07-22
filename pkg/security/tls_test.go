@@ -46,6 +46,9 @@ func TestLoadTLSConfig(t *testing.T) {
 	require.NotNil(t, config.GetConfigForClient)
 	require.NotNil(t, clientConfig)
 	require.Equal(t, security.RecommendedCipherSuites(), clientConfig.CipherSuites)
+	// The UI server config enforces the cipher-suite allowlist during the
+	// handshake via VerifyConnection.
+	require.NotNil(t, clientConfig.VerifyConnection)
 
 	// Next we check that the Server tls.Config is correctly generated.
 	config, err = cm.GetServerTLSConfig()
@@ -124,6 +127,36 @@ func verifyX509Cert(cert *x509.Certificate, dnsName string, roots *x509.CertPool
 	return err
 }
 
+// TestVerifyTLSCipherAllowed exercises the state-based cipher check used by the
+// UI server config's VerifyConnection callback, independent of an actual
+// handshake.
+func TestVerifyTLSCipherAllowed(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	// With no allowlist configured the check is a no-op.
+	require.NoError(t, security.SetTLSCipherSuitesConfigured(nil))
+	require.NoError(t, security.VerifyTLSCipherAllowed(
+		tls.ConnectionState{CipherSuite: tls.TLS_AES_128_GCM_SHA256}))
+
+	require.NoError(t, security.SetTLSCipherSuitesConfigured([]string{"TLS_AES_128_GCM_SHA256"}))
+	defer func() { require.NoError(t, security.SetTLSCipherSuitesConfigured(nil)) }()
+
+	// An allowed cipher passes.
+	require.NoError(t, security.VerifyTLSCipherAllowed(
+		tls.ConnectionState{CipherSuite: tls.TLS_AES_128_GCM_SHA256}))
+
+	// A known but disallowed cipher is rejected.
+	err := security.VerifyTLSCipherAllowed(
+		tls.ConnectionState{CipherSuite: tls.TLS_AES_256_GCM_SHA384})
+	require.Error(t, err)
+	require.Regexp(t, "^presented cipher [^ ]+ not in allowed cipher suite list$", err.Error())
+
+	// An unimplemented cipher id is rejected.
+	err = security.VerifyTLSCipherAllowed(tls.ConnectionState{CipherSuite: 0xffff})
+	require.Error(t, err)
+}
+
 func TestTLSCipherRestrict(t *testing.T) {
 	defer leaktest.AfterTest(t)()
 	defer log.Scope(t).Close(t)
@@ -141,7 +174,11 @@ func TestTLSCipherRestrict(t *testing.T) {
 		{name: "valid ciphers", ciphers: []string{"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256"},
 			wantErr: false},
 		{name: "invalid ciphers", ciphers: []string{"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"}, wantErr: true,
-			httpsErr:  []string{"\": EOF", "connect: connection refused", "read: connection reset by peer", "http: server closed idle connection"},
+			// The client-visible error when the server aborts the handshake
+			// (VerifyConnection rejects the cipher) varies with timing: it may
+			// read the bad_certificate alert, or hit a broken pipe / reset / EOF
+			// while still writing its handshake flight.
+			httpsErr:  []string{"remote error: tls: bad certificate", "broken pipe", "\": EOF", "connect: connection refused", "read: connection reset by peer", "http: server closed idle connection"},
 			sqlErr:    "^failed to connect to `host=127\\.0\\.0\\.1 user=root database=`: server error \\(ERROR: cannot use SSL\\/TLS with the requested ciphers: presented cipher [^ ]+ not in allowed cipher suite list \\(SQLSTATE 08004\\)\\)$",
 			rpcErr:    "initial connection heartbeat failed:",
 			cipherErr: "^presented cipher [^ ]+ not in allowed cipher suite list$"},
@@ -149,10 +186,13 @@ func TestTLSCipherRestrict(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// since the listener does not return rpc/sql/http connection errors, we
-			// need to have a separate hook to obtain and validate it.
+			// need separate hooks to obtain and validate them. The SQL and RPC
+			// paths call TLSCipherRestrict directly; the HTTP path enforces the
+			// allowlist via the UI config's VerifyConnection callback, which
+			// routes through VerifyTLSCipherAllowed.
 			type cipherErrContainer struct {
 				syncutil.Mutex
-				err net.Error
+				err error
 			}
 
 			cipherErrC := &cipherErrContainer{}
@@ -162,6 +202,16 @@ func TestTLSCipherRestrict(t *testing.T) {
 				cipherErrC.Lock()
 				cipherErrC.err = err
 				cipherErrC.Unlock()
+				return err
+			})()
+
+			verifyErrC := &cipherErrContainer{}
+			verifyFn := security.VerifyTLSCipherAllowed
+			defer testutils.TestingHook(&security.VerifyTLSCipherAllowed, func(cs tls.ConnectionState) error {
+				err := verifyFn(cs)
+				verifyErrC.Lock()
+				verifyErrC.err = err
+				verifyErrC.Unlock()
 				return err
 			})()
 			ctx := context.Background()
@@ -189,10 +239,13 @@ func TestTLSCipherRestrict(t *testing.T) {
 			adminURLHTTPS := s.AdminURL().String()
 			adminURLHTTP := strings.Replace(adminURLHTTPS, "https", "http", 1)
 
-			// Reset the error container before each test
+			// Reset the error containers before each test
 			cipherErrC.Lock()
 			cipherErrC.err = nil
 			cipherErrC.Unlock()
+			verifyErrC.Lock()
+			verifyErrC.err = nil
+			verifyErrC.Unlock()
 
 			// test db console tls access for cipher restriction.
 			for _, u := range urlsToTest {
@@ -223,9 +276,9 @@ func TestTLSCipherRestrict(t *testing.T) {
 						if !errMatch {
 							t.Fatalf("the provided error %s does not match any of the expected errors: %v", err.Error(), strings.Join(tt.httpsErr, ", "))
 						}
-						cipherErrC.Lock()
-						errVal := cipherErrC.err
-						cipherErrC.Unlock()
+						verifyErrC.Lock()
+						errVal := verifyErrC.err
+						verifyErrC.Unlock()
 						require.NotNil(t, errVal)
 						require.Regexp(t, tt.cipherErr, errVal.Error())
 					}
