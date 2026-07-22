@@ -389,6 +389,11 @@ type tlsRestrictLn struct {
 
 // Accept wraps the net.Listener Accept method to apply http based tls
 // constraints on the incoming connection.
+//
+// The handshake runs on the serial accept goroutine, so a stalled peer
+// serializes new connections until it hits the handshake timeout. Bounding it
+// does not remove that serialization; moving the handshake into the
+// per-connection goroutine is tracked in #144754.
 func (l tlsRestrictLn) Accept() (c net.Conn, err error) {
 	if c, err = l.Listener.Accept(); err == nil {
 		if err = security.TLSCipherRestrict(c); err != nil {

@@ -74,6 +74,7 @@ go_test(
         "join_token_test.go",
         "main_test.go",
         "permission_check_test.go",
+        "tls_handshake_timeout_test.go",
         "tls_test.go",
         "x509_test.go",
     ],

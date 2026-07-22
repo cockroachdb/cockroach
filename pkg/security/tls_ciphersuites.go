@@ -9,11 +9,20 @@ import (
 	"crypto/tls"
 	"net"
 	"sync/atomic"
+	"time"
 
+	"github.com/cockroachdb/cockroach/pkg/util/envutil"
+	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/errors"
 	"github.com/cockroachdb/redact"
 	"golang.org/x/exp/slices"
 )
+
+// tlsHandshakeTimeout bounds the eager handshake driven on the cipher-restrict
+// path so a peer that stalls mid-handshake cannot pin a goroutine and FD
+// indefinitely. The general handshake timeout is tracked in #144754.
+var tlsHandshakeTimeout = envutil.EnvOrDefaultDuration(
+	"COCKROACH_TLS_HANDSHAKE_TIMEOUT", 10*time.Second)
 
 // RecommendedCipherSuites returns a list of enabled TLS 1.2 cipher
 // suites. The order of the list is ignored; prioritization of cipher
@@ -167,13 +176,17 @@ func configureTLSRestrict(ciphers []string) {
 		return
 	}
 
-	// The closure operates solely on state captured at configuration time (the
-	// ciphers slice, never mutated after this point). It runs on every inbound
-	// connection with no lock held, so it must not read shared mutable state.
+	// The closure captures ciphers at configuration time (never mutated after)
+	// and runs lock-free on every inbound connection, so it must not read state
+	// a concurrent reconfiguration could mutate. tlsHandshakeTimeout is exempt:
+	// it is set once at init and not reconfigured at runtime.
 	restrictFn := func(tlsConn *tls.Conn) (error net.Error) {
 		if !tlsConn.ConnectionState().HandshakeComplete {
-			// TODO(souravcrl): we need to provide a timebound context for handshake as it
-			// ensures client failures are properly handled, issue: #144754
+			// Clear the deadline afterward so it does not leak into the serving
+			// path, which sets its own. On timeout the conn is already dead, so
+			// the reset is harmless.
+			_ = tlsConn.SetDeadline(timeutil.Now().Add(tlsHandshakeTimeout))
+			defer func() { _ = tlsConn.SetDeadline(time.Time{}) }()
 			if err := tlsConn.Handshake(); err != nil {
 				// A failed handshake is deliberately not surfaced here: callers
 				// treat any error returned as a cipher-policy rejection and would
