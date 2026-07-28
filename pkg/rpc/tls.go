@@ -340,9 +340,9 @@ func (cred *tlsCipherRestrictCred) ServerHandshake(
 	conn net.Conn,
 ) (c net.Conn, authInfo credentials.AuthInfo, err error) {
 	// This handshake completes before TLSCipherRestrict runs, so the
-	// cipher-restrict deadline does not apply; it is instead loosely bounded by
-	// grpc-go's connectionTimeout (120s default). Tightening it is tracked in
-	// #144754.
+	// cipher-restrict handshake deadline does not apply here. The handshake is
+	// instead bounded by grpc.ConnectionTimeout (see serverConnectionTimeout in
+	// context.go), which limits all of connection establishment.
 	if c, authInfo, err = cred.TransportCredentials.ServerHandshake(conn); err == nil {
 		if err := security.TLSCipherRestrict(c); err != nil {
 			_ = c.Close()

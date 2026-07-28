@@ -30,6 +30,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util"
 	circuitbreaker "github.com/cockroachdb/cockroach/pkg/util/circuit"
 	"github.com/cockroachdb/cockroach/pkg/util/ctxgroup"
+	"github.com/cockroachdb/cockroach/pkg/util/envutil"
 	"github.com/cockroachdb/cockroach/pkg/util/growstack"
 	"github.com/cockroachdb/cockroach/pkg/util/grpcutil"
 	"github.com/cockroachdb/cockroach/pkg/util/hlc"
@@ -84,6 +85,14 @@ type ClientInterceptorInfo struct {
 	StreamInterceptors []grpc.StreamClientInterceptor
 }
 
+// serverConnectionTimeout bounds how long gRPC connection establishment (the
+// TLS handshake plus HTTP/2 setup) may take before the raw connection is
+// closed. It overrides gRPC's 120s default. This also bounds the TLS handshake
+// driven by the cipher-restrict credentials, so a peer that stalls
+// mid-handshake cannot pin a connection and goroutine.
+var serverConnectionTimeout = envutil.EnvOrDefaultDuration(
+	"COCKROACH_RPC_SERVER_CONNECTION_TIMEOUT", 30*time.Second)
+
 // NewServerEx is like NewServer, but also returns the interceptors that have
 // been registered with gRPC for the server. These interceptors can be used
 // manually when bypassing gRPC to call into the server (like the
@@ -115,6 +124,12 @@ func NewServerEx(
 		grpc.MaxConcurrentStreams(math.MaxInt32),
 		grpc.KeepaliveParams(serverKeepalive),
 		grpc.KeepaliveEnforcementPolicy(serverEnforcement),
+		// Bound how long connection establishment (including the TLS handshake
+		// performed by the credentials, and thus the cipher-restrict check) may
+		// take before the raw connection is closed. gRPC's default is 120s; set
+		// it explicitly so a peer that stalls mid-handshake cannot hold the
+		// connection (and its goroutine) open for that long.
+		grpc.ConnectionTimeout(serverConnectionTimeout),
 	}
 	if !rpcCtx.ContextOptions.Insecure {
 		tlsConfig, err := rpcCtx.GetServerTLSConfig()
