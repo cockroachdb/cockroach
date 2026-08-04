@@ -471,12 +471,10 @@ var errCutoverSignaled = errors.New("cutover signaled")
 // This complements the per-processor cutover polling in checkForCutoverSignal,
 // which only signals individual ingestion processors via cutoverCh but cannot
 // unblock the other goroutines sharing the same ctxgroup context.
-func (s *streamIngestionResumer) watchForCutover(
-	ctx context.Context, execCfg *sql.ExecutorConfig,
-) error {
+func watchForCutover(ctx context.Context, execCfg *sql.ExecutorConfig, jobID jobspb.JobID) error {
 	provider := &cutoverFromJobProgress{
 		db:    execCfg.InternalDB,
-		jobID: s.job.ID(),
+		jobID: jobID,
 	}
 	sv := &execCfg.Settings.SV
 	tick := time.NewTicker(cutoverSignalPollInterval.Get(sv))
@@ -542,12 +540,18 @@ func (s *streamIngestionResumer) Resume(ctx context.Context, execCtx interface{}
 		// context, tearing down the entire ingestion phase including goroutines
 		// that the per-processor poller cannot reach (heartbeat sender, span config
 		// stream, replanning, etc.).
+		//
+		// Capture the immutable job ID once before fanning out. The watcher
+		// goroutine only needs the ID, so passing it in keeps it from reading
+		// the shared s.job pointer, which ingestWithRetries reassigns on its
+		// retry-reload path.
+		jobID := s.job.ID()
 		err = ctxgroup.GoAndWait(ctx,
 			func(ctx context.Context) error {
 				return ingestWithRetries(ctx, jobExecCtx, s)
 			},
 			func(ctx context.Context) error {
-				return s.watchForCutover(ctx, execCfg)
+				return watchForCutover(ctx, execCfg, jobID)
 			},
 		)
 		if err != nil {
