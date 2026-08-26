@@ -854,6 +854,13 @@ message LocalOnlySessionData {
   // afterward.
   bool optimizer_use_partial_index_predicate_optional_filters = 219;
 
+  // OptimizerClampHistogramSelectivityByDensity, when true, clamps low
+  // histogram selectivity estimates using a density-based estimate of the
+  // predicate over the column's value space, replacing the clamps controlled by
+  // optimizer_clamp_low_histogram_selectivity and
+  // optimizer_clamp_inequality_selectivity.
+  bool optimizer_clamp_histogram_selectivity_by_density = 225;
+
   ///////////////////////////////////////////////////////////////////////////
   // WARNING: consider whether a session parameter you're adding needs to  //
   // be propagated to the remote nodes. If so, that parameter should live  //

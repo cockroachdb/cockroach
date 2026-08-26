@@ -17,6 +17,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/eval"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree/datumrange"
+	"github.com/cockroachdb/cockroach/pkg/sql/types"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/cockroachdb/errors"
 	"github.com/cockroachdb/redact"
@@ -51,7 +52,7 @@ func MergedStatistics(
 			origStatIDMap[col] = fullStat.StatisticID
 			if len(fullStat.Histogram) > 0 {
 				fh := fullStat.nonNullHistogram().buckets
-				fh = stripOuterBuckets(ctx, cmpCtx, fh)
+				fh = stripOuterBuckets(ctx, cmpCtx, fh, fullStat.HistogramData.ColumnType)
 				if len(fh) > 0 {
 					extremesBoundMap[fullStat.StatisticID] = fh[0].UpperBound
 				}
@@ -108,18 +109,18 @@ func MergedStatistics(
 // buckets that may have been added by addOuterBuckets removed. histogram must
 // not have a leading NULL bucket.
 func stripOuterBuckets(
-	ctx context.Context, evalCtx *eval.Context, histogram []cat.HistogramBucket,
+	ctx context.Context, evalCtx *eval.Context, histogram []cat.HistogramBucket, colType *types.T,
 ) []cat.HistogramBucket {
 	if len(histogram) == 0 {
 		return histogram
 	}
 	startIdx := 0
 	endIdx := len(histogram)
-	hasLowerOuter := histogram[0].UpperBound.IsMin(ctx, evalCtx) && histogram[0].NumEq == 0
+	hasLowerOuter := histogram[0].IsOuterBucket(ctx, evalCtx, colType)
 	if hasLowerOuter {
 		startIdx = 1
 	}
-	if histogram[len(histogram)-1].UpperBound.IsMax(ctx, evalCtx) && histogram[len(histogram)-1].NumEq == 0 {
+	if histogram[len(histogram)-1].IsOuterBucket(ctx, evalCtx, colType) {
 		endIdx = len(histogram) - 1
 	}
 	if startIdx == 0 && endIdx == len(histogram) {
@@ -191,8 +192,9 @@ func mergePartialStatistic(
 		return nil, errors.New("the full statistic histogram has only NULL values")
 	}
 
-	fullHistogram = stripOuterBuckets(ctx, evalCtx, fullHistogram)
-	partialHistogram = stripOuterBuckets(ctx, evalCtx, partialHistogram)
+	colType := fullStat.HistogramData.ColumnType
+	fullHistogram = stripOuterBuckets(ctx, evalCtx, fullHistogram, colType)
+	partialHistogram = stripOuterBuckets(ctx, evalCtx, partialHistogram, colType)
 
 	mergedHistogram := fullHistogram
 	var err error

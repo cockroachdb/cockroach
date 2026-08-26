@@ -7,6 +7,7 @@ package props
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -278,13 +279,16 @@ func (c *ColumnStatistic) ApplySelectivity(selectivity Selectivity, inputRows fl
 
 // CopyFromOther copies all fields of the other ColumnStatistic except Cols,
 // including the Histogram, into the receiver.
-func (c *ColumnStatistic) CopyFromOther(other *ColumnStatistic, evalCtx *eval.Context) {
+func (c *ColumnStatistic) CopyFromOther(
+	ctx context.Context, other *ColumnStatistic, evalCtx *eval.Context,
+) {
 	c.DistinctCount = other.DistinctCount
 	c.NullCount = other.NullCount
 	if other.Histogram != nil && c.Cols.Len() == 1 {
 		c.Histogram = &Histogram{}
 		c.Histogram.Init(
-			evalCtx, c.Cols.SingleColumn(), other.Histogram.buckets, other.Histogram.resolution,
+			ctx, evalCtx, c.Cols.SingleColumn(), other.Histogram.colType, other.Histogram.buckets,
+			other.Histogram.resolution,
 		)
 	}
 }

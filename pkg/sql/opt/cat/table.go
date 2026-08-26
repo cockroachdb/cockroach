@@ -6,6 +6,8 @@
 package cat
 
 import (
+	"context"
+	"math"
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/security/username"
@@ -329,6 +331,64 @@ type HistogramBucket struct {
 
 	// UpperBound is the upper bound of the bucket.
 	UpperBound tree.Datum
+}
+
+// IsOuterBucket reports whether b is a sentinel bucket added by stats collection
+// (see addOuterBuckets in pkg/sql/stats) to account for distinct values beyond
+// the observed minimum and maximum: its upper bound is the column type's min or
+// max and it holds no equal rows.
+func (b *HistogramBucket) IsOuterBucket(
+	ctx context.Context, cmpCtx tree.CompareContext, colType *types.T,
+) bool {
+	if b.NumEq != 0 {
+		return false
+	}
+	// Use inequalities to be conservative, as addOuterBuckets does.
+	if minVal, ok := MinValForHistogram(ctx, cmpCtx, colType, b.UpperBound); ok {
+		if cmp, err := b.UpperBound.Compare(ctx, cmpCtx, minVal); err == nil && cmp <= 0 {
+			return true
+		}
+	}
+	if maxVal, ok := MaxValForHistogram(ctx, cmpCtx, colType, b.UpperBound); ok {
+		if cmp, err := b.UpperBound.Compare(ctx, cmpCtx, maxVal); err == nil && cmp >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// MinValForHistogram returns the minimum value of colType as used for histogram
+// outer buckets: the INT2 or INT4 minimum for those widths, and otherwise the
+// Min of d, a datum of that type. ok is false if the type has no minimum.
+func MinValForHistogram(
+	ctx context.Context, cmpCtx tree.CompareContext, colType *types.T, d tree.Datum,
+) (tree.Datum, bool) {
+	if colType.Family() == types.IntFamily {
+		// TODO(yuzefovich): other types might need special handling too, but
+		// it's less pressing to fix that.
+		switch colType.Width() {
+		case 16:
+			return tree.NewDInt(tree.DInt(math.MinInt16)), true
+		case 32:
+			return tree.NewDInt(tree.DInt(math.MinInt32)), true
+		}
+	}
+	return d.Min(ctx, cmpCtx)
+}
+
+// MaxValForHistogram is the counterpart of MinValForHistogram for the maximum.
+func MaxValForHistogram(
+	ctx context.Context, cmpCtx tree.CompareContext, colType *types.T, d tree.Datum,
+) (tree.Datum, bool) {
+	if colType.Family() == types.IntFamily {
+		switch colType.Width() {
+		case 16:
+			return tree.NewDInt(tree.DInt(math.MaxInt16)), true
+		case 32:
+			return tree.NewDInt(tree.DInt(math.MaxInt32)), true
+		}
+	}
+	return d.Max(ctx, cmpCtx)
 }
 
 // ForeignKeyConstraint represents a foreign key constraint. A foreign key

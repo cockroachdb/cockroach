@@ -620,6 +620,11 @@ func TestMemoIsStale(t *testing.T) {
 	evalCtx.SessionData().OptimizerClampInequalitySelectivity = false
 	notStale()
 
+	evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity = true
+	stale()
+	evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity = false
+	notStale()
+
 	// Stale prevent_update_set_column_drop.
 	evalCtx.SessionData().PreventUpdateSetColumnDrop = true
 	stale()

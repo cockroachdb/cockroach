@@ -782,7 +782,8 @@ func (sb *statisticsBuilder) makeTableStatistics(tabID opt.TableID) *props.Stati
 					// Track the minimum number of rows for which histogram selectivity
 					// estimates are trusted.
 					resolution := histogramPessimisticThreshold * stats.RowCount
-					colStat.Histogram.Init(sb.evalCtx, col, stat.Histogram(), resolution)
+					colType := tab.Column(stat.ColumnOrdinal(0)).DatumType()
+					colStat.Histogram.Init(sb.ctx, sb.evalCtx, col, colType, stat.Histogram(), resolution)
 				}
 
 				// Make sure the distinct count is at least 1, for the same reason as
@@ -818,7 +819,8 @@ func (sb *statisticsBuilder) makeTableStatistics(tabID opt.TableID) *props.Stati
 						// inverted index entries, but only a maximum multiplicity of two
 						// for the value "20".
 						resolution := histogramPessimisticThreshold * stats.RowCount
-						invColStat.Histogram.Init(sb.evalCtx, invCol, stat.Histogram(), resolution)
+						colType := tab.Column(invertedColOrd).DatumType()
+						invColStat.Histogram.Init(sb.ctx, sb.evalCtx, invCol, colType, stat.Histogram(), resolution)
 						// Set inverted entry counts from the histogram. Make sure the
 						// distinct count is at least 1, for the same reason as the row
 						// count above.
@@ -4650,7 +4652,9 @@ func (sb *statisticsBuilder) selectivityFromHistograms(
 
 		// Possibly clamp the selectivity to a higher value to avoid overly
 		// optimistic estimates.
-		predicateSelectivity = sb.clampSelForHistogram(inputColStat, colStat, s, predicateSelectivity)
+		predicateSelectivity = sb.clampSelForHistogram(
+			inputColStat, colStat, s, oldCount, predicateSelectivity,
+		)
 
 		// The maximum possible selectivity of the entire expression is the minimum
 		// selectivity of all individual predicates.
@@ -4667,11 +4671,43 @@ func (sb *statisticsBuilder) selectivityFromHistograms(
 // missing values due to sampling or staleness. See also
 // histogramPessimisticThreshold.
 func (sb *statisticsBuilder) clampSelForHistogram(
-	oldColStat, newColStat *props.ColumnStatistic, s *props.Statistics, originalSel props.Selectivity,
+	oldColStat, newColStat *props.ColumnStatistic,
+	s *props.Statistics,
+	oldCount float64,
+	originalSel props.Selectivity,
 ) (clampedSel props.Selectivity) {
 	clampedSel = originalSel
 	oldHist, newHist := oldColStat.Histogram, newColStat.Histogram
-	if sb.evalCtx.SessionData().OptimizerClampLowHistogramSelectivity &&
+	sd := sb.evalCtx.SessionData()
+	if sd.OptimizerClampHistogramSelectivityByDensity {
+		if newHist.ValuesCount() < oldHist.Resolution() {
+			// Floor the selectivity so the histogram's surviving value count is at
+			// least its resolution. oldCount is the denominator of the selectivity
+			// being clamped; s.RowCount is unrelated to the column once joins are
+			// involved.
+			resClamp := props.MakeSelectivityFromFraction(oldHist.Resolution(), oldCount)
+
+			// Cap the floor at the fraction of the column's distinct values the
+			// filter selects. On each side take the larger of the density estimate
+			// and the distinct count, since the density undershoots on a clustered
+			// column and the distinct count collapses once a filter has fallen off
+			// the histogram.
+			if newDistinct := newHist.DensityDistinctCount(); newDistinct > 0 {
+				newDistinct = max(newDistinct, newColStat.DistinctCount)
+				oldDistinct := max(oldHist.DensityDistinctCount(), oldColStat.DistinctCount)
+				densitySel := props.MakeSelectivityFromFraction(newDistinct, oldDistinct)
+				resClamp = props.MinSelectivity(resClamp, densitySel)
+			}
+			if resClamp.AsFloat() > clampedSel.AsFloat() {
+				sb.mem.optimizationStats.ClampedHistogramSelectivity = true
+			}
+			clampedSel = props.MaxSelectivity(clampedSel, resClamp)
+		}
+		// This path replaces both legacy clamps below.
+		return clampedSel
+	}
+
+	if sd.OptimizerClampLowHistogramSelectivity &&
 		newHist.ValuesCount() < oldHist.Resolution() {
 		// NOTE: columns with histograms are skipped when considering distinct
 		// counts in selectivityFromSingleColDistinctCounts, so this doesn't
@@ -4692,7 +4728,7 @@ func (sb *statisticsBuilder) clampSelForHistogram(
 	}
 
 	tightUpperBound, tightLowerBound := newHist.TightBounds()
-	if sb.evalCtx.SessionData().OptimizerClampInequalitySelectivity &&
+	if sd.OptimizerClampInequalitySelectivity &&
 		(!tightUpperBound || !tightLowerBound) {
 		// Similar to Postgres, assume that an open-ended inequality predicate will
 		// scan at least 1/10000th of the table. This accounts for the possibility
@@ -5357,7 +5393,7 @@ func (sb *statisticsBuilder) buildStatsFromCheckConstraints(
 	if origColStatPtr, ok := tabMeta.OrigCheckConstraintsStats(colID); ok {
 		if origColStat, ok := origColStatPtr.(*props.ColumnStatistic); ok {
 			if origColStat.Cols.Len() == 1 && origColStat.Cols.SingleColumn() != colID {
-				colStat.CopyFromOther(origColStat, sb.evalCtx)
+				colStat.CopyFromOther(sb.ctx, origColStat, sb.evalCtx)
 				return true
 			}
 		}
@@ -5472,7 +5508,7 @@ func (sb *statisticsBuilder) buildStatsFromCheckConstraints(
 				// Track the minimum number of rows for which histogram selectivity
 				// estimates are trusted.
 				resolution := histogramPessimisticThreshold * statistics.RowCount
-				colStat.Histogram.Init(sb.evalCtx, firstColID, histogram, resolution)
+				colStat.Histogram.Init(sb.ctx, sb.evalCtx, firstColID, dataType, histogram, resolution)
 			}
 			sb.finalizeFromRowCountAndDistinctCounts(colStat, statistics)
 			tabMeta.AddCheckConstraintsStats(firstColID, colStat)

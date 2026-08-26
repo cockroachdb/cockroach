@@ -1148,6 +1148,10 @@ func (m *SessionDataMutator) SetOptimizerClampInequalitySelectivity(val bool) {
 	m.Data.OptimizerClampInequalitySelectivity = val
 }
 
+func (m *SessionDataMutator) SetOptimizerClampHistogramSelectivityByDensity(val bool) {
+	m.Data.OptimizerClampHistogramSelectivityByDensity = val
+}
+
 func (m *SessionDataMutator) SetOptimizerUseMaxFrequencySelectivity(val bool) {
 	m.Data.OptimizerUseMaxFrequencySelectivity = val
 }

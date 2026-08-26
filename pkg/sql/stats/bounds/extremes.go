@@ -15,6 +15,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/eval"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree/treecmp"
+	"github.com/cockroachdb/cockroach/pkg/sql/types"
 )
 
 // ConstructUsingExtremesPredicate returns string of a predicate identifying
@@ -82,17 +83,13 @@ func ConstructUsingExtremesSpans(
 // lowerBound can be nil which is the case when the exclusive lower bound
 // doesn't exist.
 func GetUsingExtremesBounds(
-	ctx context.Context, evalCtx *eval.Context, histogram []cat.HistogramBucket,
+	ctx context.Context, evalCtx *eval.Context, histogram []cat.HistogramBucket, colType *types.T,
 ) (lowerBound tree.Datum, upperBound tree.Datum, _ error) {
-	// Full stats collections sometimes add buckets with column type max/min upper
-	// bounds above and below the observed max and min values to account for extra
-	// distinct count (see addOuterBuckets()) and should be ignored.
-	isOuterBucket := func(bucket *cat.HistogramBucket) bool {
-		return (bucket.UpperBound.IsMin(ctx, evalCtx) || bucket.UpperBound.IsMax(ctx, evalCtx)) && bucket.NumEq == 0
-	}
-
+	// Full stats collections sometimes add outer buckets above and below the
+	// observed max and min values to account for extra distinct count (see
+	// cat.HistogramBucket.IsOuterBucket), and these should be ignored.
 	upperBound = histogram[len(histogram)-1].UpperBound
-	if len(histogram) > 1 && isOuterBucket(&histogram[len(histogram)-1]) {
+	if len(histogram) > 1 && histogram[len(histogram)-1].IsOuterBucket(ctx, evalCtx, colType) {
 		upperBound = histogram[len(histogram)-2].UpperBound
 	}
 
@@ -102,7 +99,7 @@ func GetUsingExtremesBounds(
 		hist := &histogram[i]
 		if cmp, err := hist.UpperBound.Compare(ctx, evalCtx, tree.DNull); err != nil {
 			return lowerBound, nil, err
-		} else if cmp != 0 && !isOuterBucket(hist) {
+		} else if cmp != 0 && !hist.IsOuterBucket(ctx, evalCtx, colType) {
 			lowerBound = hist.UpperBound
 			break
 		}

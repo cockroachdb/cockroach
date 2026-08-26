@@ -29,7 +29,7 @@ func TestEqEstimate(t *testing.T) {
 	evalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
 
 	emptyHist := &Histogram{}
-	emptyHist.Init(&evalCtx, opt.ColumnID(1), []cat.HistogramBucket{}, 0 /* resolution */)
+	emptyHist.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, []cat.HistogramBucket{}, 0 /* resolution */)
 
 	if eq := emptyHist.EqEstimate(ctx, tree.NewDInt(0)); eq != 0 {
 		t.Errorf("expected %f but found %f", 0.0, eq)
@@ -45,7 +45,7 @@ func TestEqEstimate(t *testing.T) {
 		{NumRange: 40, DistinctRange: 7, NumEq: 35, UpperBound: tree.NewDInt(42)},
 	}
 	h := &Histogram{}
-	h.Init(&evalCtx, opt.ColumnID(1), histData, 0 /* resolution */)
+	h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, histData, 0 /* resolution */)
 
 	testData := []struct {
 		datum    tree.Datum
@@ -71,6 +71,133 @@ func TestEqEstimate(t *testing.T) {
 			t.Errorf("testcase %d: expected %f but found %f", i, tc.expected, eq)
 		}
 	}
+}
+
+// densityTestBuckets returns buckets populated over [10, 20] with 9 + 2 = 11
+// distinct values, for a density of 1.1 distinct values per unit of width,
+// bracketed by the empty outer buckets that stats collection adds.
+func densityTestBuckets() []cat.HistogramBucket {
+	return []cat.HistogramBucket{
+		{NumRange: 0, DistinctRange: 0, NumEq: 0, UpperBound: tree.NewDInt(math.MinInt64)},
+		{NumRange: 0, DistinctRange: 0, NumEq: 100, UpperBound: tree.NewDInt(10)},
+		{NumRange: 900, DistinctRange: 9, NumEq: 100, UpperBound: tree.NewDInt(20)},
+		{NumRange: 0, DistinctRange: 0, NumEq: 0, UpperBound: tree.NewDInt(math.MaxInt64)},
+	}
+}
+
+// densityTestDensity is the density of densityTestBuckets. It is typed so that
+// expected values round per operation like the runtime arithmetic.
+const densityTestDensity = float64(1.1)
+
+func TestDistinctCountFromDensity(t *testing.T) {
+	ctx := context.Background()
+	evalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
+	evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity = true
+	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns = true
+
+	intHist, strHist := &Histogram{}, &Histogram{}
+	intHist.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, densityTestBuckets(), 0 /* resolution */)
+	strHist.Init(ctx, &evalCtx, opt.ColumnID(1), types.String, []cat.HistogramBucket{
+		{NumRange: 0, DistinctRange: 0, NumEq: 100, UpperBound: tree.NewDString("a")},
+		{NumRange: 900, DistinctRange: 9, NumEq: 100, UpperBound: tree.NewDString("m")},
+	}, 0 /* resolution */)
+
+	// An expected value of zero means no estimate; otherwise it is at least one.
+	testCases := []struct {
+		name       string
+		h          *Histogram
+		constraint string
+		expected   float64
+	}{
+		{name: "range inside populated range", h: intHist, constraint: "/1: [/12 - /15]", expected: 3 * densityTestDensity},
+		{name: "range outside populated range", h: intHist, constraint: "/1: [/100 - /103]", expected: 3 * densityTestDensity},
+		{name: "disjoint ranges sum their widths", h: intHist, constraint: "/1: [/12 - /15] [/100 - /103]", expected: 6 * densityTestDensity},
+		{name: "point", h: intHist, constraint: "/1: [/12 - /12]", expected: 1},
+		{name: "points and range", h: intHist, constraint: "/1: [/12 - /14] [/50 - /50]", expected: 1 + 2*densityTestDensity},
+		{name: "is null", h: intHist, constraint: "/1: [/NULL - /NULL]", expected: 1},
+		{name: "unbounded range", h: intHist, constraint: "/1: [/30 - ]"},
+		{name: "estimate is bounded by the input's distinct count", h: intHist, constraint: "/1: [/0 - /100000]", expected: intHist.DistinctValuesCount()},
+		// A descending span stores the larger value first.
+		{name: "descending range", h: intHist, constraint: "/-1: [/15 - /12]", expected: 3 * densityTestDensity},
+		{name: "string point", h: strHist, constraint: "/1: [/b - /b]", expected: 1},
+		{name: "string range", h: strHist, constraint: "/1: [/b - /f]"},
+		// Filter rewrites a constant column beyond the exact prefix to a single
+		// point span.
+		{name: "constant column beyond exact prefix", h: intHist, constraint: "/2/1: [/1/12 - /1/12] [/3/12 - /3/12]", expected: 1},
+		// Within the exact prefix each span counts, overshooting for a constant.
+		{name: "constant column within exact prefix", h: intHist, constraint: "/1/2: [/1/12 - /1/12] [/1/14 - /1/14]", expected: 2},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := constraint.ParseConstraint(&evalCtx, tc.constraint)
+			if distinct := tc.h.Filter(ctx, &c).DensityDistinctCount(); distinct != tc.expected {
+				t.Errorf("expected distinct=%v, got %v", tc.expected, distinct)
+			}
+		})
+	}
+
+	// The upper outer bucket can carry range mass after addOuterBuckets. It must
+	// still be excluded, or its width stretches to the type's max and collapses
+	// the density.
+	t.Run("outer bucket with range mass is excluded", func(t *testing.T) {
+		buckets := densityTestBuckets()
+		buckets[3].NumRange, buckets[3].DistinctRange = 50, 5
+		h := &Histogram{}
+		h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, buckets, 0 /* resolution */)
+		c := constraint.ParseConstraint(&evalCtx, "/1: [/12 - /15]")
+		if distinct := h.Filter(ctx, &c).DensityDistinctCount(); distinct != 3*densityTestDensity {
+			t.Errorf("expected distinct=%v, got %v", 3*densityTestDensity, distinct)
+		}
+	})
+
+	// INT4 outer buckets sit at the int32 extremes rather than the DInt extremes.
+	t.Run("INT4 outer buckets are excluded", func(t *testing.T) {
+		buckets := densityTestBuckets()
+		buckets[0].UpperBound = tree.NewDInt(math.MinInt32)
+		buckets[3].UpperBound = tree.NewDInt(math.MaxInt32)
+		h := &Histogram{}
+		h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int4, buckets, 0 /* resolution */)
+		c := constraint.ParseConstraint(&evalCtx, "/1: [/12 - /15]")
+		if distinct := h.Filter(ctx, &c).DensityDistinctCount(); distinct != 3*densityTestDensity {
+			t.Errorf("expected distinct=%v, got %v", 3*densityTestDensity, distinct)
+		}
+	})
+
+	// Spread the same masses over a width of 1000, for a density of 0.011: a
+	// width-3 span estimates 0.033 distinct values, capped below at one.
+	t.Run("estimate is capped below at one", func(t *testing.T) {
+		buckets := densityTestBuckets()
+		buckets[2].UpperBound = tree.NewDInt(1010)
+		h := &Histogram{}
+		h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, buckets, 0 /* resolution */)
+		c := constraint.ParseConstraint(&evalCtx, "/1: [/12 - /15]")
+		if distinct := h.Filter(ctx, &c).DensityDistinctCount(); distinct != 1 {
+			t.Errorf("expected distinct=1, got %v", distinct)
+		}
+	})
+
+	// The density is measured at Init, so it survives a filter that empties the
+	// histogram.
+	t.Run("density survives an emptying filter", func(t *testing.T) {
+		c := constraint.ParseConstraint(&evalCtx, "/1: [/100 - /103]")
+		filtered := intHist.Filter(ctx, &c)
+		if _, ok := filtered.avgDistinctValDensity(ctx); ok {
+			t.Fatal("test is vacuous: filtered histogram still measures a density")
+		}
+		if distinct := filtered.Filter(ctx, &c).DensityDistinctCount(); distinct != 3*densityTestDensity {
+			t.Errorf("expected distinct=%v, got %v", 3*densityTestDensity, distinct)
+		}
+	})
+
+	t.Run("session var off", func(t *testing.T) {
+		offEvalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
+		h := &Histogram{}
+		h.Init(ctx, &offEvalCtx, opt.ColumnID(1), types.Int, densityTestBuckets(), 0 /* resolution */)
+		c := constraint.ParseConstraint(&offEvalCtx, "/1: [/12 - /15]")
+		if distinct := h.Filter(ctx, &c).DensityDistinctCount(); distinct != 0 {
+			t.Errorf("expected distinct=0, got %v", distinct)
+		}
+	})
 }
 
 func TestCanFilter(t *testing.T) {
@@ -183,7 +310,7 @@ func TestCanFilter(t *testing.T) {
 	}
 
 	h := Histogram{}
-	h.Init(&evalCtx, opt.ColumnID(1), []cat.HistogramBucket{}, 0 /* resolution */)
+	h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, []cat.HistogramBucket{}, 0 /* resolution */)
 	runTests := func(testData []testCase) {
 		for _, tc := range testData {
 			c := constraint.ParseConstraint(&evalCtx, tc.constraint)
@@ -325,7 +452,7 @@ func TestFilterSharedRangeColumn(t *testing.T) {
 		{NumRange: 40, DistinctRange: 7, NumEq: 35, UpperBound: tree.NewDInt(42)},
 	}
 	h := &Histogram{}
-	h.Init(&evalCtx, opt.ColumnID(1), histData, 0 /* resolution */)
+	h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, histData, 0 /* resolution */)
 
 	testData := []struct {
 		multiSpan  string
@@ -378,7 +505,7 @@ func TestHistogram(t *testing.T) {
 		{NumRange: 40, DistinctRange: 7, NumEq: 35, UpperBound: tree.NewDInt(42)},
 	}
 	h := &Histogram{}
-	h.Init(&evalCtx, opt.ColumnID(1), histData, 0 /* resolution */)
+	h.Init(ctx, &evalCtx, opt.ColumnID(1), types.Int, histData, 0 /* resolution */)
 	count, expected := h.ValuesCount(), float64(91)
 	if count != expected {
 		t.Fatalf("expected %f but found %f", expected, count)
@@ -1458,7 +1585,7 @@ func BenchmarkHistogram(b *testing.B) {
 			for _, bucketCount := range bucketCounts {
 				b.Run(fmt.Sprintf("buckets=%v", bucketCount), func(b *testing.B) {
 					h := Histogram{}
-					h.Init(&evalCtx, opt.ColumnID(1), makeBuckets(typ, bucketCount), 0 /* resolution */)
+					h.Init(ctx, &evalCtx, opt.ColumnID(1), typ, makeBuckets(typ, bucketCount), 0 /* resolution */)
 					c := makeConstraint(typ, bucketCount)
 					b.Run("DistinctValuesCount", func(b *testing.B) {
 						for i := 0; i < b.N; i++ {

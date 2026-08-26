@@ -18,6 +18,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/opt/cat"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/eval"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
+	"github.com/cockroachdb/cockroach/pkg/sql/types"
 )
 
 // TestMergePartialStatistics calls mergePartialStatistic with various observed
@@ -930,7 +931,7 @@ func TestStripOuterBuckets(t *testing.T) {
 			{NumEq: 1, NumRange: 0, DistinctRange: 0, UpperBound: tree.NewDInt(10)},
 			{NumEq: 2, NumRange: 1, DistinctRange: 1, UpperBound: tree.NewDInt(20)},
 		}
-		strippedBuckets := stripOuterBuckets(ctx, evalCtx, buckets)
+		strippedBuckets := stripOuterBuckets(ctx, evalCtx, buckets, types.Int)
 		if !reflect.DeepEqual(strippedBuckets, buckets) {
 			t.Fatalf("expected buckets unchanged: %v", strippedBuckets)
 		}
@@ -941,6 +942,7 @@ func TestStripOuterBuckets(t *testing.T) {
 
 	testCases := []struct {
 		name     string
+		colType  *types.T
 		buckets  []cat.HistogramBucket
 		expected []cat.HistogramBucket
 	}{
@@ -949,6 +951,18 @@ func TestStripOuterBuckets(t *testing.T) {
 				{NumEq: 0, UpperBound: tree.NewDInt(math.MinInt64)},
 				{NumEq: 1, NumRange: 10, DistinctRange: 5, UpperBound: tree.NewDInt(30)},
 				{NumEq: 0, UpperBound: tree.NewDInt(math.MaxInt64)},
+			},
+			expected: []cat.HistogramBucket{
+				{NumEq: 1, NumRange: 0, DistinctRange: 0, UpperBound: tree.NewDInt(30)},
+			},
+		},
+		{
+			name:    "INT4 outer buckets",
+			colType: types.Int4,
+			buckets: []cat.HistogramBucket{
+				{NumEq: 0, UpperBound: tree.NewDInt(math.MinInt32)},
+				{NumEq: 1, NumRange: 10, DistinctRange: 5, UpperBound: tree.NewDInt(30)},
+				{NumEq: 0, UpperBound: tree.NewDInt(math.MaxInt32)},
 			},
 			expected: []cat.HistogramBucket{
 				{NumEq: 1, NumRange: 0, DistinctRange: 0, UpperBound: tree.NewDInt(30)},
@@ -981,7 +995,11 @@ func TestStripOuterBuckets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			buckets := append([]cat.HistogramBucket(nil), tc.buckets...)
 			bucketsCopy := append([]cat.HistogramBucket(nil), buckets...)
-			strippedBuckets := stripOuterBuckets(ctx, evalCtx, buckets)
+			colType := tc.colType
+			if colType == nil {
+				colType = types.Int
+			}
+			strippedBuckets := stripOuterBuckets(ctx, evalCtx, buckets, colType)
 
 			if !reflect.DeepEqual(strippedBuckets, tc.expected) {
 				t.Fatalf("test case %d incorrect, stripped buckets:\n%v\nexpected:\n%v",
