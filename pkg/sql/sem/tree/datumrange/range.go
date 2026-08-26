@@ -7,6 +7,7 @@ package datumrange
 
 import (
 	"encoding/binary"
+	"math/bits"
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/sql/rowenc/keyside"
@@ -84,102 +85,16 @@ func GetRangesBeforeAndAfter(
 		afterLowerBound, afterUpperBound = afterUpperBound, afterLowerBound
 	}
 
-	// The calculations below assume that all bounds are inclusive.
-	// TODO(rytaft): handle more types here.
+	// Byte-encoded types measure width relative to a common prefix removed jointly
+	// across both ranges (to keep precision on variable-length values), which a
+	// self-contained per-range width can't reproduce, so handle them here rather
+	// than via RangeWidth. This includes UUID: RangeWidth measures UUIDs too, but
+	// with a different (absolute) metric better suited to cross-range comparison —
+	// see RangeWidth.
 	switch beforeLowerBound.ResolvedType().Family() {
-	case types.IntFamily:
-		rangeBefore = float64(*beforeUpperBound.(*tree.DInt)) - float64(*beforeLowerBound.(*tree.DInt))
-		rangeAfter = float64(*afterUpperBound.(*tree.DInt)) - float64(*afterLowerBound.(*tree.DInt))
-		return rangeBefore, rangeAfter, true
-
-	case types.DateFamily:
-		lowerBefore := beforeLowerBound.(*tree.DDate)
-		upperBefore := beforeUpperBound.(*tree.DDate)
-		lowerAfter := afterLowerBound.(*tree.DDate)
-		upperAfter := afterUpperBound.(*tree.DDate)
-		if lowerBefore.IsFinite() && upperBefore.IsFinite() && lowerAfter.IsFinite() && upperAfter.IsFinite() {
-			rangeBefore = float64(upperBefore.PGEpochDays()) - float64(lowerBefore.PGEpochDays())
-			rangeAfter = float64(upperAfter.PGEpochDays()) - float64(lowerAfter.PGEpochDays())
-			return rangeBefore, rangeAfter, true
-		}
-		return 0, 0, false
-
-	case types.DecimalFamily:
-		lowerBefore, err := beforeLowerBound.(*tree.DDecimal).Float64()
-		if err != nil {
-			return 0, 0, false
-		}
-		upperBefore, err := beforeUpperBound.(*tree.DDecimal).Float64()
-		if err != nil {
-			return 0, 0, false
-		}
-		lowerAfter, err := afterLowerBound.(*tree.DDecimal).Float64()
-		if err != nil {
-			return 0, 0, false
-		}
-		upperAfter, err := afterUpperBound.(*tree.DDecimal).Float64()
-		if err != nil {
-			return 0, 0, false
-		}
-		rangeBefore = upperBefore - lowerBefore
-		rangeAfter = upperAfter - lowerAfter
-		return rangeBefore, rangeAfter, true
-
-	case types.FloatFamily:
-		rangeBefore = float64(*beforeUpperBound.(*tree.DFloat)) - float64(*beforeLowerBound.(*tree.DFloat))
-		rangeAfter = float64(*afterUpperBound.(*tree.DFloat)) - float64(*afterLowerBound.(*tree.DFloat))
-		return rangeBefore, rangeAfter, true
-
-	case types.TimestampFamily:
-		lowerBefore := beforeLowerBound.(*tree.DTimestamp).Time
-		upperBefore := beforeUpperBound.(*tree.DTimestamp).Time
-		lowerAfter := afterLowerBound.(*tree.DTimestamp).Time
-		upperAfter := afterUpperBound.(*tree.DTimestamp).Time
-		rangeBefore = float64(upperBefore.Sub(lowerBefore))
-		rangeAfter = float64(upperAfter.Sub(lowerAfter))
-		return rangeBefore, rangeAfter, true
-
-	case types.TimestampTZFamily:
-		lowerBefore := beforeLowerBound.(*tree.DTimestampTZ).Time
-		upperBefore := beforeUpperBound.(*tree.DTimestampTZ).Time
-		lowerAfter := afterLowerBound.(*tree.DTimestampTZ).Time
-		upperAfter := afterUpperBound.(*tree.DTimestampTZ).Time
-		rangeBefore = float64(upperBefore.Sub(lowerBefore))
-		rangeAfter = float64(upperAfter.Sub(lowerAfter))
-		return rangeBefore, rangeAfter, true
-
-	case types.TimeFamily:
-		lowerBefore := beforeLowerBound.(*tree.DTime)
-		upperBefore := beforeUpperBound.(*tree.DTime)
-		lowerAfter := afterLowerBound.(*tree.DTime)
-		upperAfter := afterUpperBound.(*tree.DTime)
-		rangeBefore = float64(*upperBefore) - float64(*lowerBefore)
-		rangeAfter = float64(*upperAfter) - float64(*lowerAfter)
-		return rangeBefore, rangeAfter, true
-
-	case types.TimeTZFamily:
-		// timeTZOffsetSecsRange is the total number of possible values for offset.
-		timeTZOffsetSecsRange := timetz.MaxTimeTZOffsetSecs - timetz.MinTimeTZOffsetSecs + 1
-
-		// Find the ranges in microseconds based on the absolute times of the range
-		// boundaries.
-		lowerBefore := beforeLowerBound.(*tree.DTimeTZ)
-		upperBefore := beforeUpperBound.(*tree.DTimeTZ)
-		lowerAfter := afterLowerBound.(*tree.DTimeTZ)
-		upperAfter := afterUpperBound.(*tree.DTimeTZ)
-		rangeBefore = float64(upperBefore.ToTime().Sub(lowerBefore.ToTime()) / time.Microsecond)
-		rangeAfter = float64(upperAfter.ToTime().Sub(lowerAfter.ToTime()) / time.Microsecond)
-
-		// Account for the offset.
-		rangeBefore *= float64(timeTZOffsetSecsRange)
-		rangeAfter *= float64(timeTZOffsetSecsRange)
-		rangeBefore += float64(upperBefore.OffsetSecs - lowerBefore.OffsetSecs)
-		rangeAfter += float64(upperAfter.OffsetSecs - lowerAfter.OffsetSecs)
-		return rangeBefore, rangeAfter, true
-
 	case types.StringFamily, types.BytesFamily, types.UuidFamily, types.INetFamily:
-		// For non-numeric types, convert the datums to encoded keys to
-		// approximate the range. We utilize an array to reduce repetitive code.
+		// Convert the datums to encoded keys to approximate the range. We utilize
+		// an array to reduce repetitive code.
 		boundArr := [4]tree.Datum{
 			beforeLowerBound, beforeUpperBound, afterLowerBound, afterUpperBound,
 		}
@@ -207,10 +122,89 @@ func GetRangesBeforeAndAfter(
 			binary.BigEndian.Uint64(boundArrByte[2]))
 
 		return rangeBefore, rangeAfter, true
+	}
+
+	// Numeric and temporal types have a self-contained per-range width, so measure
+	// each range independently.
+	if rangeBefore, ok := RangeWidth(beforeLowerBound, beforeUpperBound); ok {
+		if rangeAfter, ok := RangeWidth(afterLowerBound, afterUpperBound); ok {
+			return rangeBefore, rangeAfter, true
+		}
+	}
+	return 0, 0, false
+}
+
+// RangeWidth returns the width of the inclusive range [lb, ub] in a
+// type-dependent unit: the integer difference for INT, days for DATE,
+// nanoseconds for TIMESTAMP, the 128-bit difference for UUID, and so on. lb
+// must order at or before ub. Returns ok=false for STRING/BYTES/INET, whose
+// width is only meaningful relative to a prefix shared with other ranges (see
+// GetRangesBeforeAndAfter), and for unsupported or mismatched bound types.
+//
+// TODO(drewk): Consider combining this with toQuantileValue.
+func RangeWidth(lb, ub tree.Datum) (float64, bool) {
+	if !lb.ResolvedType().Equivalent(ub.ResolvedType()) {
+		return 0, false
+	}
+	switch lb.ResolvedType().Family() {
+	case types.IntFamily:
+		return float64(*ub.(*tree.DInt)) - float64(*lb.(*tree.DInt)), true
+
+	case types.DateFamily:
+		lower, upper := lb.(*tree.DDate), ub.(*tree.DDate)
+		if !lower.IsFinite() || !upper.IsFinite() {
+			return 0, false
+		}
+		return float64(upper.PGEpochDays()) - float64(lower.PGEpochDays()), true
+
+	case types.DecimalFamily:
+		lower, err := lb.(*tree.DDecimal).Float64()
+		if err != nil {
+			return 0, false
+		}
+		upper, err := ub.(*tree.DDecimal).Float64()
+		if err != nil {
+			return 0, false
+		}
+		return upper - lower, true
+
+	case types.FloatFamily:
+		return float64(*ub.(*tree.DFloat)) - float64(*lb.(*tree.DFloat)), true
+
+	case types.UuidFamily:
+		// Subtract the raw 16-byte values as a big-endian 128-bit integer (exact,
+		// so close bounds do not cancel) and convert to float64 last, keeping the
+		// top ~53 bits. The key encoding escapes NUL bytes and is variable-length,
+		// so it is not used. lb <= ub keeps the difference non-negative.
+		lbU, ubU := lb.(*tree.DUuid).UUID, ub.(*tree.DUuid).UUID
+		loDiff, borrow := bits.Sub64(
+			binary.BigEndian.Uint64(ubU[8:]), binary.BigEndian.Uint64(lbU[8:]), 0,
+		)
+		hiDiff, _ := bits.Sub64(
+			binary.BigEndian.Uint64(ubU[:8]), binary.BigEndian.Uint64(lbU[:8]), borrow,
+		)
+		return float64(hiDiff)*0x1p64 + float64(loDiff), true
+
+	case types.TimestampFamily:
+		return float64(ub.(*tree.DTimestamp).Time.Sub(lb.(*tree.DTimestamp).Time)), true
+
+	case types.TimestampTZFamily:
+		return float64(ub.(*tree.DTimestampTZ).Time.Sub(lb.(*tree.DTimestampTZ).Time)), true
+
+	case types.TimeFamily:
+		return float64(*ub.(*tree.DTime)) - float64(*lb.(*tree.DTime)), true
+
+	case types.TimeTZFamily:
+		lower, upper := lb.(*tree.DTimeTZ), ub.(*tree.DTimeTZ)
+		// timeTZOffsetSecsRange is the total number of possible offset values.
+		timeTZOffsetSecsRange := timetz.MaxTimeTZOffsetSecs - timetz.MinTimeTZOffsetSecs + 1
+		width := float64(upper.ToTime().Sub(lower.ToTime()) / time.Microsecond)
+		width *= float64(timeTZOffsetSecsRange)
+		width += float64(upper.OffsetSecs - lower.OffsetSecs)
+		return width, true
 
 	default:
-		// Range calculations are not supported for the given type family.
-		return 0, 0, false
+		return 0, false
 	}
 }
 

@@ -437,3 +437,26 @@ SELECT * FROM t_large WHERE e = 'SUCCEEDED';
 SELECT * FROM t_large;
 SELECT 1;
 ----
+
+# The density-based clamp replaces both clamps above, so it reports the
+# histogram counter for the predicates they covered.
+exec
+SET optimizer_clamp_histogram_selectivity_by_density = true;
+----
+
+feature-usage
+SELECT * FROM t_large WHERE e = 'PENDING' AND k IN (110000000, 120000000, 130000000, 140000000)
+----
+sql.plan.clamped-histogram-selectivity
+
+feature-usage
+SELECT * FROM t_large WHERE k IN (100000000, 110000000, 120000000, 130000000) AND i > 500000000
+----
+sql.plan.clamped-histogram-selectivity
+
+# Cases where the density-based clamp does not apply.
+feature-usage
+SELECT * FROM t_large WHERE e = 'SUCCEEDED';
+SELECT * FROM t_large;
+SELECT 1;
+----

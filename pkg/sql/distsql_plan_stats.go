@@ -392,7 +392,7 @@ func (dsp *DistSQLPlanner) createPartialStatsPlan(
 		)
 
 		lowerBound, upperBound, err := bounds.GetUsingExtremesBounds(
-			ctx, planCtx.EvalContext(), stat.Histogram,
+			ctx, planCtx.EvalContext(), stat.Histogram, column.GetType(),
 		)
 		if err != nil {
 			return nil, err

@@ -38,6 +38,7 @@ type Histogram struct {
 	selectivity float64
 	buckets     []cat.HistogramBucket
 	col         opt.ColumnID
+	colType     *types.T
 	// resolution is the number of rows below which selectivity estimates based on
 	// this histogram should fall back to a more pessimistic distinct-count based
 	// estimate. This is used to avoid overfitting to histograms that may be
@@ -45,6 +46,17 @@ type Histogram struct {
 	// corresponds to the highest expected multiplicity of any value missing from
 	// the histogram.
 	resolution float64
+	// density is the average number of distinct values per unit of width in the
+	// column's value space (see avgDistinctValDensity). It is measured once at
+	// Init and carried through filtering unchanged, so it survives a filter that
+	// empties the histogram. Zero if unmeasured or the clamp is disabled.
+	density float64
+	// densityDistinctCount, when greater than zero, estimates the number of
+	// distinct values selected by the filter that produced this histogram, from
+	// the density rather than the bucket contents (see
+	// distinctCountFromDensity). It describes only that filter, so
+	// ApplySelectivity clears it.
+	densityDistinctCount float64
 	// hasTightUB and hasTightLB indicate whether there are guaranteed upper
 	// bounds on the range of values in the underlying dataset (possibly, though
 	// not necessarily, equal to the upper and lower bounds of the histogram).
@@ -64,16 +76,25 @@ func (h *Histogram) String() string {
 
 // Init initializes the histogram with data from the catalog.
 func (h *Histogram) Init(
-	evalCtx *eval.Context, col opt.ColumnID, buckets []cat.HistogramBucket, resolution float64,
+	ctx context.Context,
+	evalCtx *eval.Context,
+	col opt.ColumnID,
+	colType *types.T,
+	buckets []cat.HistogramBucket,
+	resolution float64,
 ) {
 	// This initialization pattern ensures that fields are not unwittingly
 	// reused. Field reuse must be explicit.
 	*h = Histogram{
 		evalCtx:     evalCtx,
 		col:         col,
+		colType:     colType,
 		selectivity: 1,
 		buckets:     buckets,
 		resolution:  resolution,
+	}
+	if evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity {
+		h.density, _ = h.avgDistinctValDensity(ctx)
 	}
 }
 
@@ -245,6 +266,103 @@ func (h *Histogram) DistinctValuesCount() float64 {
 		count = maxCount
 	}
 	return count
+}
+
+// DensityDistinctCount returns the density-based estimate of the number of
+// distinct values selected by the filter that produced this histogram, or zero
+// if there is none. See distinctCountFromDensity.
+func (h *Histogram) DensityDistinctCount() float64 {
+	return h.densityDistinctCount
+}
+
+// distinctCountFromDensity estimates the number of distinct values the given
+// spans select: one per point span, and width times the histogram's density
+// per range span. Unlike filter, it does not depend on the bucket contents at
+// the spans, so it holds up where the histogram is missing values. It can
+// overshoot, so Filter bounds it by the input's distinct count. Returns zero if
+// the clamp is disabled or a range span has no measurable width (unbounded,
+// NULL-bounded, or a type such as STRING).
+func (h *Histogram) distinctCountFromDensity(
+	ctx context.Context, spanCount int, getSpan func(int) *constraint.Span, desc bool, colOffset int,
+) float64 {
+	if !h.evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity {
+		return 0
+	}
+	// Only range spans need the density; a point-only filter is estimable
+	// without it.
+	var distinctCount float64
+	for i := range spanCount {
+		span := getSpan(i)
+		startKey, endKey := span.StartKey(), span.EndKey()
+		if startKey.Length() <= colOffset || endKey.Length() <= colOffset {
+			return 0
+		}
+		start, end := startKey.Value(colOffset), endKey.Value(colOffset)
+		cmp, err := start.Compare(ctx, h.evalCtx, end)
+		if err != nil {
+			return 0
+		}
+		if cmp == 0 {
+			distinctCount++
+			continue
+		}
+		if start == tree.DNull || end == tree.DNull {
+			// A NULL start key means the span is unbounded below (NULL sorts
+			// first), so it has no width to measure.
+			return 0
+		}
+		// For descending columns the span's start key holds the larger value, so
+		// swap to keep lb <= ub.
+		lb, ub := start, end
+		if desc {
+			lb, ub = ub, lb
+		}
+		width, widthOK := datumrange.RangeWidth(lb, ub)
+		if !widthOK || h.density <= 0 {
+			return 0
+		}
+		distinctCount += width * h.density
+	}
+	// Reject non-finite results from NaN/Infinity float bounds.
+	if math.IsNaN(distinctCount) || math.IsInf(distinctCount, 0) {
+		return 0
+	}
+	return max(distinctCount, 1)
+}
+
+// avgDistinctValDensity returns the average number of distinct values per
+// unit of width across the histogram's observed value range, excluding NULLs
+// and sentinel outer buckets. Returns ok=false if the range or its distinct
+// count cannot be measured.
+func (h *Histogram) avgDistinctValDensity(ctx context.Context) (float64, bool) {
+	first, last := -1, -1
+	for i := range h.buckets {
+		b := &h.buckets[i]
+		if b.UpperBound == tree.DNull || b.IsOuterBucket(ctx, h.evalCtx, h.colType) {
+			continue
+		}
+		if first == -1 {
+			first = i
+		}
+		last = i
+	}
+	if first == -1 || first == last {
+		return 0, false
+	}
+	width, ok := datumrange.RangeWidth(h.upperBound(first), h.upperBound(last))
+	if !ok || width <= 0 {
+		return 0, false
+	}
+	// NumEq contributes at most one distinct value per bucket, matching
+	// DistinctValuesCount.
+	distinct := min(h.numEq(first), 1)
+	for i := first + 1; i <= last; i++ {
+		distinct += h.distinctRange(i) + min(h.numEq(i), 1)
+	}
+	if distinct <= 0 {
+		return 0, false
+	}
+	return distinct / width, true
 }
 
 // maxDistinctValuesCount estimates the maximum number of distinct values in
@@ -448,8 +566,10 @@ func (h *Histogram) filter(
 	filtered := &Histogram{
 		evalCtx:     h.evalCtx,
 		col:         h.col,
+		colType:     h.colType,
 		selectivity: h.selectivity,
 		resolution:  h.resolution,
+		density:     h.density,
 		hasTightLB:  h.hasTightLB,
 		hasTightUB:  h.hasTightUB,
 	}
@@ -633,6 +753,33 @@ func (h *Histogram) filter(
 	return filtered
 }
 
+// constraintSpans returns the spans of c that filter the histogram column,
+// given the column's offset in c and the rule by which it filters (from
+// canFilter). filter assumes the columns before colOffset are fixed to the
+// first span's values, which an earlier varying column violates for a column
+// past the exact prefix. For a constant column, a single [.../V - .../V] span
+// built from the first span's key is substituted. For a shared range column,
+// the first span stands in for all of them, since every span constrains the
+// column identically. Either way colOffset and c.Columns still apply.
+func (h *Histogram) constraintSpans(
+	c *constraint.Constraint, colOffset int, kind filterColumnKind,
+) (spanCount int, getSpan func(int) *constraint.Span) {
+	switch kind {
+	case constColumn:
+		vals := make([]tree.Datum, colOffset+1)
+		for i := range vals {
+			vals[i] = c.Spans.Get(0).StartKey().Value(i)
+		}
+		key := constraint.MakeCompositeKey(vals...)
+		var span constraint.Span
+		span.Init(key, constraint.IncludeBoundary, key, constraint.IncludeBoundary)
+		return 1, func(int) *constraint.Span { return &span }
+	case sharedRangeColumn:
+		return 1, func(int) *constraint.Span { return c.Spans.Get(0) }
+	}
+	return c.Spans.Count(), c.Spans.Get
+}
+
 // Filter filters the histogram according to the given constraint, and returns
 // a new histogram with the results. CanFilter should be called first to
 // validate that c can filter the histogram.
@@ -641,39 +788,18 @@ func (h *Histogram) Filter(ctx context.Context, c *constraint.Constraint) *Histo
 	if kind == cannotFilter {
 		panic(errors.AssertionFailedf("column mismatch"))
 	}
-
-	// A constant column past the exact prefix has the same value V in every
-	// span. The prefix-based path below assumes the columns before colOffset are
-	// fixed to the first span's values, which does not hold when an earlier
-	// column varies, so filter against a synthetic single-column [V - V]
-	// constraint instead.
-	if kind == constColumn {
-		val := c.Spans.Get(0).StartKey().Value(colOffset)
-		var cols constraint.Columns
-		cols.InitSingle(opt.MakeOrderingColumn(h.col, false /* descending */))
-		key := constraint.MakeKey(val)
-		var span constraint.Span
-		span.Init(key, constraint.IncludeBoundary, key, constraint.IncludeBoundary)
-		return h.filter(
-			ctx, 1 /* spanCount */, func(int) *constraint.Span { return &span },
-			false /* desc */, 0 /* colOffset */, 1 /* exactPrefix */, nil /* prefix */, cols,
-		)
-	}
-
+	spanCount, getSpan := h.constraintSpans(c, colOffset, kind)
 	prefix := make([]tree.Datum, colOffset)
 	for i := range prefix {
-		prefix[i] = c.Spans.Get(0).StartKey().Value(i)
+		prefix[i] = getSpan(0).StartKey().Value(i)
 	}
 	desc := c.Columns.Get(colOffset).Descending()
-
-	spanCount, getSpan := c.Spans.Count(), c.Spans.Get
-	if kind == sharedRangeColumn {
-		// Every span constrains a shared range column identically, so the first
-		// span stands in for all of them, keeping the columns before colOffset
-		// fixed to its values as the path below assumes.
-		spanCount, getSpan = 1, func(int) *constraint.Span { return c.Spans.Get(0) }
-	}
-	return h.filter(ctx, spanCount, getSpan, desc, colOffset, exactPrefix, prefix, c.Columns)
+	filtered := h.filter(ctx, spanCount, getSpan, desc, colOffset, exactPrefix, prefix, c.Columns)
+	// A filter cannot select more distinct values than its input holds.
+	inputDistinct := max(h.densityDistinctCount, h.DistinctValuesCount())
+	filteredDistinct := h.distinctCountFromDensity(ctx, spanCount, getSpan, desc, colOffset)
+	filtered.densityDistinctCount = min(filteredDistinct, inputDistinct)
+	return filtered
 }
 
 // InvertedFilter filters the histogram according to the given inverted
@@ -783,6 +909,12 @@ func (h *Histogram) ApplySelectivity(selectivity Selectivity) *Histogram {
 	}
 	h2 := *h
 	h2.selectivity *= selectivity.AsFloat()
+	h2.densityDistinctCount = 0
+	if h.evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity {
+		// Values missing from the histogram are assumed to be reduced by the same
+		// factor as those present, so the resolution scales along with the counts.
+		h2.resolution *= selectivity.AsFloat()
+	}
 	return &h2
 }
 

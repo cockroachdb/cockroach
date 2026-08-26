@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "datumrange",
@@ -12,5 +12,19 @@ go_library(
         "//pkg/util/encoding",
         "//pkg/util/timetz",
         "@com_github_cockroachdb_errors//:errors",
+    ],
+)
+
+go_test(
+    name = "datumrange_test",
+    srcs = ["range_test.go"],
+    embed = [":datumrange"],
+    deps = [
+        "//pkg/sql/sem/tree",
+        "//pkg/util/timeofday",
+        "//pkg/util/timetz",
+        "//pkg/util/timeutil/pgdate",
+        "//pkg/util/uuid",
+        "@com_github_stretchr_testify//require",
     ],
 )

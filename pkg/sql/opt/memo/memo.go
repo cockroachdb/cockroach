@@ -217,6 +217,7 @@ type Memo struct {
 	rowSecurity                                bool
 	clampLowHistogramSelectivity               bool
 	clampInequalitySelectivity                 bool
+	clampHistogramSelectivityByDensity         bool
 	useMaxFrequencySelectivity                 bool
 	usingHintInjection                         bool
 	useSwapMutations                           bool
@@ -386,6 +387,7 @@ func (m *Memo) Init(ctx context.Context, evalCtx *eval.Context) {
 		rowSecurity:                                evalCtx.SessionData().RowSecurity,
 		clampLowHistogramSelectivity:               evalCtx.SessionData().OptimizerClampLowHistogramSelectivity,
 		clampInequalitySelectivity:                 evalCtx.SessionData().OptimizerClampInequalitySelectivity,
+		clampHistogramSelectivityByDensity:         evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity,
 		useMaxFrequencySelectivity:                 evalCtx.SessionData().OptimizerUseMaxFrequencySelectivity,
 		usingHintInjection:                         evalCtx.Planner != nil && evalCtx.Planner.UsingHintInjection(),
 		useSwapMutations:                           evalCtx.SessionData().UseSwapMutations,
@@ -584,6 +586,7 @@ func (m *Memo) IsStale(
 		m.rowSecurity != evalCtx.SessionData().RowSecurity ||
 		m.clampLowHistogramSelectivity != evalCtx.SessionData().OptimizerClampLowHistogramSelectivity ||
 		m.clampInequalitySelectivity != evalCtx.SessionData().OptimizerClampInequalitySelectivity ||
+		m.clampHistogramSelectivityByDensity != evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity ||
 		m.useMaxFrequencySelectivity != evalCtx.SessionData().OptimizerUseMaxFrequencySelectivity ||
 		m.usingHintInjection != (evalCtx.Planner != nil && evalCtx.Planner.UsingHintInjection()) ||
 		m.useSwapMutations != evalCtx.SessionData().UseSwapMutations ||
@@ -823,8 +826,9 @@ func (m *Memo) FormatExpr(expr opt.Expr) string {
 // of a query for top-level observability (e.g. metrics, EXPLAIN output).
 type OptimizationStats struct {
 	// ClampedHistogramSelectivity is true if the selectivity estimate based on a
-	// histogram was prevented from dropping too low. See also the session var
-	// "optimizer_clamp_low_histogram_selectivity".
+	// histogram was prevented from dropping too low. See also the session vars
+	// "optimizer_clamp_low_histogram_selectivity" and
+	// "optimizer_clamp_histogram_selectivity_by_density".
 	ClampedHistogramSelectivity bool
 	// ClampedInequalitySelectivity is true if the selectivity estimate for an
 	// inequality unbounded on one or both sides was prevented from dropping too

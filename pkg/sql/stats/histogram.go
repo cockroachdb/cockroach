@@ -669,73 +669,37 @@ func (h *histogram) removeZeroBuckets() {
 }
 
 // getMinVal returns the minimum value for the minimum "outer" bucket if the
-// value exists. The boolean indicates whether it exists and the bucket needs to
-// be created.
+// value exists and lies below upperBound. The boolean indicates whether it
+// exists and the bucket needs to be created.
 func getMinVal(
 	ctx context.Context, upperBound tree.Datum, t *types.T, compareCtx tree.CompareContext,
 ) (tree.Datum, bool) {
-	if t.Family() == types.IntFamily {
-		// INT2 and INT4 require special handling.
-		// TODO(yuzefovich): other types might need it too, but it's less
-		// pressing to fix that.
-		bound, ok := upperBound.(*tree.DInt)
-		if !ok {
-			// This shouldn't happen, but we want to be defensive.
-			return nil, false
-		}
-		i := int64(*bound)
-		switch t.Width() {
-		case 16:
-			if i <= math.MinInt16 { // use inequality to be conservative
-				return nil, false
-			}
-			return tree.NewDInt(tree.DInt(math.MinInt16)), true
-		case 32:
-			if i <= math.MinInt32 { // use inequality to be conservative
-				return nil, false
-			}
-			return tree.NewDInt(tree.DInt(math.MinInt32)), true
-		}
-	}
-	if upperBound.IsMin(ctx, compareCtx) {
+	minVal, ok := cat.MinValForHistogram(ctx, compareCtx, t, upperBound)
+	if !ok {
 		return nil, false
 	}
-	return upperBound.Min(ctx, compareCtx)
+	// Use inequality to be conservative.
+	if cmp, err := upperBound.Compare(ctx, compareCtx, minVal); err != nil || cmp <= 0 {
+		return nil, false
+	}
+	return minVal, true
 }
 
 // getMaxVal returns the maximum value for the maximum "outer" bucket if the
-// value exists. The boolean indicates whether it exists and the bucket needs to
-// be created.
+// value exists and lies above upperBound. The boolean indicates whether it
+// exists and the bucket needs to be created.
 func getMaxVal(
 	ctx context.Context, upperBound tree.Datum, t *types.T, compareCtx tree.CompareContext,
 ) (tree.Datum, bool) {
-	if t.Family() == types.IntFamily {
-		// INT2 and INT4 require special handling.
-		// TODO(yuzefovich): other types might need it too, but it's less
-		// pressing to fix that.
-		bound, ok := upperBound.(*tree.DInt)
-		if !ok {
-			// This shouldn't happen, but we want to be defensive.
-			return nil, false
-		}
-		i := int64(*bound)
-		switch t.Width() {
-		case 16:
-			if i >= math.MaxInt16 { // use inequality to be conservative
-				return nil, false
-			}
-			return tree.NewDInt(tree.DInt(math.MaxInt16)), true
-		case 32:
-			if i >= math.MaxInt32 { // use inequality to be conservative
-				return nil, false
-			}
-			return tree.NewDInt(tree.DInt(math.MaxInt32)), true
-		}
-	}
-	if upperBound.IsMax(ctx, compareCtx) {
+	maxVal, ok := cat.MaxValForHistogram(ctx, compareCtx, t, upperBound)
+	if !ok {
 		return nil, false
 	}
-	return upperBound.Max(ctx, compareCtx)
+	// Use inequality to be conservative.
+	if cmp, err := upperBound.Compare(ctx, compareCtx, maxVal); err != nil || cmp >= 0 {
+		return nil, false
+	}
+	return maxVal, true
 }
 
 // addOuterBuckets adds buckets above and below the existing buckets in the

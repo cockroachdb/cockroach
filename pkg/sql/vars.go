@@ -4899,6 +4899,7 @@ var varGen = map[string]sessionVar{
 		GlobalDefault: globalTrue,
 	},
 
+	// CockroachDB extension.
 	`optimizer_clamp_low_histogram_selectivity`: {
 		Description:  sessionVarDescriptions["optimizer_clamp_low_histogram_selectivity"],
 		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_clamp_low_histogram_selectivity`),
@@ -4918,6 +4919,7 @@ var varGen = map[string]sessionVar{
 		GlobalDefault: globalTrue,
 	},
 
+	// CockroachDB extension.
 	`optimizer_clamp_inequality_selectivity`: {
 		Description:  sessionVarDescriptions["optimizer_clamp_inequality_selectivity"],
 		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_clamp_inequality_selectivity`),
@@ -4935,6 +4937,26 @@ var varGen = map[string]sessionVar{
 			), nil
 		},
 		GlobalDefault: globalTrue,
+	},
+
+	// CockroachDB extension.
+	`optimizer_clamp_histogram_selectivity_by_density`: {
+		Description:  sessionVarDescriptions["optimizer_clamp_histogram_selectivity_by_density"],
+		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_clamp_histogram_selectivity_by_density`),
+		Set: func(_ context.Context, m sessionmutator.SessionDataMutator, s string) error {
+			b, err := paramparse.ParseBoolVar("optimizer_clamp_histogram_selectivity_by_density", s)
+			if err != nil {
+				return err
+			}
+			m.SetOptimizerClampHistogramSelectivityByDensity(b)
+			return nil
+		},
+		Get: func(evalCtx *extendedEvalContext, _ *kv.Txn) (string, error) {
+			return formatBoolAsPostgresSetting(
+				evalCtx.SessionData().OptimizerClampHistogramSelectivityByDensity,
+			), nil
+		},
+		GlobalDefault: globalFalse,
 	},
 
 	// CockroachDB extension.

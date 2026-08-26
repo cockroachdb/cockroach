@@ -138,6 +138,7 @@ var sessionVarDescriptions = map[string]string{
 	"optimizer":                                                       "Controls whether the cost-based optimizer is enabled.",
 	"optimizer_always_use_histograms":                                 "Ensures that the optimizer always uses histograms to calculate statistics if available.",
 	"optimizer_check_input_min_row_count":                             "Sets a lower bound on row count estimates for the buffer scan of foreign key and uniqueness checks.",
+	"optimizer_clamp_histogram_selectivity_by_density":                "Controls whether the optimizer clamps low selectivity estimates from histograms using a density-based estimate over the predicate's spans. When enabled, this replaces the clamps controlled by optimizer_clamp_low_histogram_selectivity and optimizer_clamp_inequality_selectivity.",
 	"optimizer_clamp_inequality_selectivity":                          "Controls whether the optimizer clamps selectivity estimates for inequality predicates to improve cardinality estimation accuracy.",
 	"optimizer_clamp_low_histogram_selectivity":                       "Controls whether the optimizer clamps low selectivity estimates from histogram statistics to prevent overly optimistic cardinality estimates.",
 	"optimizer_disable_cross_region_cascade_fast_path_for_rbr_tables": "Controls whether the optimizer disables the cross-region cascade fast path optimization for REGIONAL BY ROW tables.",
