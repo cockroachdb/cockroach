@@ -268,6 +268,10 @@ func (cfg kvnemesisTestCfg) testClusterArgs(
 				newConfig.VoterConstraints = []roachpb.ConstraintsConjunction{
 					n1Constraint, n2Constraint,
 				}
+				newConfig.LeasePreferences = []roachpb.LeasePreference{
+					{Constraints: n1Constraint.Constraints},
+					{Constraints: n2Constraint.Constraints},
+				}
 				return newConfig
 			},
 		}
@@ -554,10 +558,11 @@ func TestKVNemesisMultiNode_Partition_Liveness(t *testing.T) {
 			// partitioned expiration-lease holder that can't upgrade the lease.
 			// See #157966 for a detailed example.
 			//
-			// The zone config lease preferences (see setAndVerifyZoneConfigs) keep
-			// queue-driven transfers on the protected nodes, but generated
-			// TransferLease ops pick arbitrary targets and bypass preferences, so
-			// they remain disabled.
+			// Lease preferences keep queue-driven transfers on the protected
+			// nodes (see setAndVerifyZoneConfigs for the zone configs, and
+			// kvnemesisTestCfg.testClusterArgs for the span config fallback that
+			// covers the kvnemesis keyspace), but generated TransferLease ops pick
+			// arbitrary targets and bypass preferences, so they remain disabled.
 			cfg.Ops.ChangeLease.TransferLease = 0
 		},
 	})
