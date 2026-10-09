@@ -1,5 +1,6 @@
 setup
-CREATE TABLE t (a INT NOT NULL)
+CREATE TABLE t (a INT NOT NULL);
+INSERT INTO t SELECT g FROM generate_series(-10, -1) AS g;
 ----
 
 stage-exec phase=PostCommitPhase stage=:
@@ -11,7 +12,7 @@ pq: INSERT has more expressions than target columns, 2 expressions for 1 targets
 # Each insert will be injected twice per stage, so we should always,
 # see a count of 2.
 stage-query phase=PostCommitPhase stage=:
-SELECT count(*)=$successfulStageCount*2 FROM t;
+SELECT count(*)=$successfulStageCount*2+10 FROM t;
 ----
 true
 
@@ -25,7 +26,7 @@ pq: INSERT has more expressions than target columns, 2 expressions for 1 targets
 # Each insert will be injected twice per stage, so we should always,
 # see a count of 2.
 stage-query phase=PostCommitNonRevertiblePhase stage=:
-SELECT count(*)=$successfulStageCount*2 FROM t;
+SELECT count(*)=$successfulStageCount*2+10 FROM t;
 ----
 true
 
