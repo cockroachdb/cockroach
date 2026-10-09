@@ -136,7 +136,9 @@ func backupSuccess(t *testing.T, factory TestServerFactory, cs CumulativeTestCas
 	url := fmt.Sprintf("userfile://backups.public.userfiles_$user/data_%s_%d",
 		cs.Phase, cs.StageOrdinal)
 	var dbForBackup atomic.Pointer[gosql.DB]
-	var isBackupPostBackfill atomic.Bool
+	// backupAsOf is the AS OF SYSTEM TIME timestamp of the backup, set by the
+	// BeforeStage hook when it takes the backup.
+	var backupAsOf atomic.Pointer[string]
 	pe := MakePlanExplainer()
 	knobs := &scexec.TestingKnobs{
 		// Back up the database exactly once when reaching the stage prescribed
@@ -152,29 +154,23 @@ func backupSuccess(t *testing.T, factory TestServerFactory, cs CumulativeTestCas
 				return nil
 			}
 			if s := p.Stages[stageIdx]; s.Phase == cs.Phase && s.Ordinal == cs.StageOrdinal {
-				// Before backing up, check whether the plan executed so far includes
-				// backfill operations which are not going to be replayed post-RESTORE.
-				// Backing up at this point may lead the post-RESTORE schema change to fail.
-			OuterLoop:
-				for i := 0; i < stageIdx; i++ {
-					if p.Stages[i].Type() == scop.BackfillType {
-						// We've performed backfill ops, but have we also performed
-						// mutation ops afterwards? Only then will the completion of the
-						// backfill have been persisted in the descriptors' declarative
-						// schema changer state.
-						for j := i + 1; j < stageIdx; j++ {
-							if p.Stages[j].Type() == scop.MutationType {
-								isBackupPostBackfill.Store(true)
-								break OuterLoop
-							}
-						}
-					}
-				}
-				// Perform the backup.
+				// Perform the backup at an explicit timestamp, so that the row counts
+				// it holds can be read back later.
 				defer dbForBackup.Store(nil)
-				backupStmt := fmt.Sprintf("BACKUP DATABASE %s INTO '%s'", cs.DatabaseName, url)
-				_, err := dbForBackup.Load().Exec(backupStmt)
-				return err
+				db := dbForBackup.Load()
+				var asOf string
+				if err := db.QueryRow(
+					"SELECT cluster_logical_timestamp()::STRING",
+				).Scan(&asOf); err != nil {
+					return err
+				}
+				backupStmt := fmt.Sprintf("BACKUP DATABASE %s INTO '%s' AS OF SYSTEM TIME '%s'",
+					cs.DatabaseName, url, asOf)
+				if _, err := db.Exec(backupStmt); err != nil {
+					return err
+				}
+				backupAsOf.Store(&asOf)
+				return nil
 			}
 			return nil
 		},
@@ -200,8 +196,8 @@ func backupSuccess(t *testing.T, factory TestServerFactory, cs CumulativeTestCas
 		tdb.Exec(t, fmt.Sprintf("USE %q", cs.DatabaseName))
 		after := parserRoundTrip(t, tdb.QueryStr(t, fetchDescriptorStateQuery))
 
-		// Determine whether the post-RESTORE schema change may perhaps
-		// be rolled back.
+		asOf := backupAsOf.Load()
+		require.NotNil(t, asOf, "backup was not taken")
 		b := backupRestoreOutcome{
 			url:                     url,
 			maySucceed:              true,
@@ -209,22 +205,7 @@ func backupSuccess(t *testing.T, factory TestServerFactory, cs CumulativeTestCas
 			skipComparisonOnSuccess: skipOutputComparison,
 			mayRollback:             false,
 			expectedOnRollback:      before,
-		}
-		if isBackupPostBackfill.Load() {
-			const countRowsQ = `
-				SELECT coalesce(sum(rows), 0)
-				FROM [SHOW BACKUP FROM LATEST IN $2]
-				WHERE database_name = $1`
-			rowCount := tdb.QueryStr(t, countRowsQ, cs.DatabaseName, url)
-			if rowCount[0][0] != "0" {
-				// The backed up database has tables with rows in them.
-				// We expect the test cases to not populate the tables with rows
-				// unless they're relevant to the tested schema change.
-				// Considering that the schema change has had backfill operations
-				// performed before the backup took place, we can infer that the
-				// post-RESTORE schema change will fail.
-				b.mayRollback = true
-			}
+			rowCounts:               captureBackupTimeRowCounts(t, tdb, cs.DatabaseName, *asOf),
 		}
 
 		// Upgrade the cluster if applicable.
@@ -345,11 +326,38 @@ func backupRollbacks(t *testing.T, factory TestServerFactory, cs CumulativeTestC
 	factory.WithSchemaChangerKnobs(knobs).Run(ctx, t, runfn)
 }
 
+// captureBackupTimeRowCounts returns the row count of each table in dbName as
+// of asOf. Keys are SQL-quoted schema.table names. It leaves tdb using dbName.
+func captureBackupTimeRowCounts(
+	t *testing.T, tdb *sqlutils.SQLRunner, dbName string, asOf string,
+) map[string]int {
+	tdb.Exec(t, fmt.Sprintf("USE %q", dbName))
+	rowCounts := make(map[string]int)
+	for _, row := range tdb.QueryStr(t, fmt.Sprintf(`
+		SELECT table_schema, table_name FROM %s.information_schema.tables
+		AS OF SYSTEM TIME '%s' WHERE table_type = 'BASE TABLE'
+		AND table_schema NOT IN ('crdb_internal', 'information_schema', 'pg_catalog', 'pg_extension')`,
+		tree.NameString(dbName), asOf)) {
+		table := tree.NameString(row[0]) + "." + tree.NameString(row[1])
+		var n int
+		tdb.QueryRow(t, fmt.Sprintf(
+			`SELECT count(*) FROM %s.%s AS OF SYSTEM TIME '%s'`,
+			tree.NameString(dbName), table, asOf,
+		)).Scan(&n)
+		rowCounts[table] = n
+	}
+	return rowCounts
+}
+
 type backupRestoreOutcome struct {
 	url                                   string
 	maySucceed, mayRollback               bool
 	expectedOnSuccess, expectedOnRollback [][]string
 	skipComparisonOnSuccess               bool
+	// rowCounts maps each table visible at backup time to its row count at
+	// backup time. When set, full restores must reproduce these counts in each
+	// table and in each of its indexes.
+	rowCounts map[string]int
 }
 
 func exerciseBackupRestore(
@@ -460,19 +468,23 @@ func exerciseBackupRestore(
 			// A restored job that depends on index data RESTORE does not bring back
 			// is settled to the state at backup time, which matches neither the
 			// success nor the rollback expectation. A settled job runs as a rollback,
-			// so it must end as failed. A job whose remaining stages hit a permanent
-			// error also ends as failed, but leaves its schema changer state behind
-			// or its descriptors invalid.
-			settledJobs := tdb.QueryStr(t, `
-				SELECT job_id, status, error FROM [SHOW JOBS]
-				WHERE job_type = 'NEW SCHEMA CHANGE' AND job_id > $1 AND strpos(description, $2) = 1`,
-				maxJobID, scbackup.SettledJobDescriptionPrefix)
-			if len(settledJobs) > 0 {
-				for _, j := range settledJobs {
+			// so it must end as failed, leave no schema changer state behind, and
+			// leave no invalid descriptors. Otherwise, the status of the jobs selects
+			// the success or rollback expectation below.
+			succeeded, jobExists, anySettled := true, false, false
+			for _, j := range tdb.QueryStr(t, `
+				SELECT job_id, status, description, error FROM [SHOW JOBS]
+				WHERE job_type = 'NEW SCHEMA CHANGE' AND job_id > $1`, maxJobID) {
+				jobExists = true
+				succeeded = succeeded && j[1] == "succeeded"
+				if scbackup.IsSettledJobDescription(j[2]) {
+					anySettled = true
 					require.Equalf(t, "failed", j[1],
 						"settled post-RESTORE schema change job %s did not finish its rollback: %s",
-						j[0], j[2])
+						j[0], j[3])
 				}
+			}
+			if anySettled {
 				require.Empty(t, tdb.QueryStr(t, `
 					WITH db AS (
 						SELECT id FROM system.namespace WHERE "parentID" = 0 AND name = $1
@@ -489,6 +501,9 @@ func exerciseBackupRestore(
 				tdb.CheckQueryResults(t, fmt.Sprintf(
 					`SELECT count(*) FROM %q.crdb_internal.invalid_objects`, cs.DatabaseName),
 					[][]string{{"0"}})
+				if rc.restoreFlavor != restoreDatabaseWithSchemaOnly {
+					checkRestoredRowCounts(t, tdb, cs.DatabaseName, b.rowCounts)
+				}
 				t.Log("post-RESTORE schema change was settled to the state at backup time; " +
 					"skipping comparison")
 				tdb.Exec(t, fmt.Sprintf("DROP DATABASE %q CASCADE", cs.DatabaseName))
@@ -498,11 +513,15 @@ func exerciseBackupRestore(
 			// Collect the end state following the post-RESTORE schema change.
 			tdb.Exec(t, fmt.Sprintf("USE %q", cs.DatabaseName))
 			actual := parserRoundTrip(t, tdb.QueryStr(t, fetchDescriptorStateQuery))
+			tdb.CheckQueryResults(t, `SELECT count(*) FROM crdb_internal.invalid_objects`,
+				[][]string{{"0"}})
 
 			// Define expectations based on outcome.
 			var expected [][]string
 			skipComparison := false
-			if hasLatestSchemaChangeSucceeded(t, tdb) {
+			// If the only thing left is to clean up then this restore may have no
+			// job.
+			if (succeeded && jobExists) || (b.maySucceed && !jobExists) {
 				expected = b.expectedOnSuccess
 				skipComparison = b.skipComparisonOnSuccess
 				if !b.maySucceed {
@@ -515,23 +534,10 @@ func exerciseBackupRestore(
 				}
 			}
 
-			// Handle special case of RESTORE TABLE.
+			// Handle special case of RESTORE TABLE: UDFs are not restored, so the
+			// expected state is stripped of them and of references to them.
 			if rc.restoreFlavor == restoreAllTablesInDatabase {
-				// Expected table schema state must be stripped of UDF references.
-				expected = parserRoundTrip(t, expected) // deep copy
-				tmpExpected := make([][]string, 0, len(expected))
-				for i := range expected {
-					stmt, err := parser.ParseOne(expected[i][0])
-					require.NoError(t, err)
-					if _, ok := stmt.AST.(*tree.CreateRoutine); ok {
-						continue
-					}
-					if c, ok := stmt.AST.(*tree.CreateTable); ok {
-						require.NoError(t, removeDefsDependOnUDFs(c))
-					}
-					tmpExpected = append(tmpExpected, []string{tree.AsString(stmt.AST)})
-				}
-				expected = tmpExpected
+				expected = withoutUDFs(t, expected)
 			}
 
 			// Check expectations.
@@ -543,10 +549,57 @@ func exerciseBackupRestore(
 				t.Log("Skipping comparison of SQL afterwards as requested.")
 			}
 
+			if rc.restoreFlavor != restoreDatabaseWithSchemaOnly {
+				checkRestoredRowCounts(t, tdb, cs.DatabaseName, b.rowCounts)
+			}
+
 			// Clean up.
 			tdb.Exec(t, fmt.Sprintf("DROP DATABASE %q CASCADE", cs.DatabaseName))
 		})
 	}
+}
+
+// checkRestoredRowCounts verifies that each table in rowCounts, and each of its
+// indexes, holds the backup-time row count. It applies only to restores that
+// bring back data. Partial and inverted indexes don't hold an entry per row,
+// and vector indexes can't be scanned, so they are not counted.
+func checkRestoredRowCounts(
+	t *testing.T, tdb *sqlutils.SQLRunner, dbName string, rowCounts map[string]int,
+) {
+	for table, expectedRows := range rowCounts {
+		qualified := fmt.Sprintf("%s.%s", tree.NameString(dbName), table)
+		var n int
+		tdb.QueryRow(t, fmt.Sprintf(`SELECT count(*) FROM %s`, qualified)).Scan(&n)
+		require.Equalf(t, expectedRows, n, "row count of %s", table)
+		for _, idx := range tdb.QueryStr(t, `
+			SELECT index_name FROM crdb_internal.table_indexes
+			WHERE descriptor_id = $1::REGCLASS::INT8 AND NOT is_inverted
+			AND create_statement NOT LIKE '% WHERE %'
+			AND create_statement NOT LIKE '%VECTOR INDEX%'`, qualified) {
+			var c int
+			tdb.QueryRow(t, fmt.Sprintf(`SELECT count(*) FROM %s@{FORCE_INDEX=%s}`,
+				qualified, tree.NameString(idx[0]))).Scan(&c)
+			require.Equalf(t, n, c, "row count of index %s of %s", idx[0], table)
+		}
+	}
+}
+
+// withoutUDFs returns a copy of the descriptor state in rows without its
+// routines and without table definitions that reference them.
+func withoutUDFs(t *testing.T, rows [][]string) [][]string {
+	out := make([][]string, 0, len(rows))
+	for _, r := range rows {
+		stmt, err := parser.ParseOne(r[0])
+		require.NoError(t, err)
+		if _, ok := stmt.AST.(*tree.CreateRoutine); ok {
+			continue
+		}
+		if c, ok := stmt.AST.(*tree.CreateTable); ok {
+			require.NoError(t, removeDefsDependOnUDFs(c))
+		}
+		out = append(out, []string{tree.AsString(stmt.AST)})
+	}
+	return out
 }
 
 func parserRoundTrip(t *testing.T, in [][]string) (out [][]string) {
