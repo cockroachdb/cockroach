@@ -1953,6 +1953,17 @@ func TestChangefeedRandomExpressions(t *testing.T) {
 				continue
 			}
 			whereClausesChecked[where] = struct{}{}
+			// CDC overrides statement_timestamp() and transaction_timestamp() to
+			// return the event's MVCC timestamp (see cdceval/functions.go), while
+			// the oracle query evaluates them at the current time, so the two can
+			// disagree. For example, `transaction_timestamp() NOT IN
+			// (statement_timestamp())` matches every row in the oracle, but no
+			// rows in the changefeed.
+			if strings.Contains(where, "statement_timestamp") ||
+				strings.Contains(where, "transaction_timestamp") {
+				t.Logf("Skipping predicate %s because it uses a CDC-overridden timestamp function", where)
+				continue
+			}
 			// Disable the optimizer and use the row query execution engine. This
 			// helps ensure we avoid cases where the oracle query has different
 			// behavior than the internal query. For example, the vectorized engine
