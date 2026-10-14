@@ -959,6 +959,219 @@ func TestStatementTimeoutRollbackToSavepoint(t *testing.T) {
 	require.Equal(t, 1, id)
 }
 
+// TestInterruptedStatementDoesNotWaitForRollback verifies that when a
+// statement in an explicit txn is interrupted by a cancel request,
+// statement_timeout, or transaction_timeout, and the resulting error rolls
+// back the KV txn, the error is returned to the client without waiting for
+// that rollback. This matters when the rollback can't complete, for example
+// because the range holding the txn record has lost quorum.
+//
+// This is a regression test for cockroachlabs/cockroach#13692. It also verifies
+// that an interrupted txn with a savepoint can still be recovered via ROLLBACK
+// TO SAVEPOINT (see cockroachdb/cockroach#173874). Implicit txns are covered by
+// TestStatementCancelRollback.
+func TestInterruptedStatementDoesNotWaitForRollback(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	// The test relies on timeouts firing while statements are blocked, so we
+	// run it only under normal config to avoid flakiness.
+	skip.UnderDuress(t)
+
+	// blockedTxn simulates that the range holding the txn record of the txn
+	// writing into the table with the given ID has lost quorum: the commit
+	// EndTxn hangs until its context is canceled, like a proposal that can't be
+	// replicated, and the rollback EndTxn hangs until unblockRollback is
+	// closed, like a request waiting on the latches of such a proposal.
+	type blockedTxn struct {
+		tableID         uint32
+		commitBlocked   chan struct{}
+		commitOnce      sync.Once
+		rollbackSent    chan struct{}
+		rollbackOnce    sync.Once
+		unblockRollback chan struct{}
+		unblockOnce     sync.Once
+	}
+	var blocked atomic.Pointer[blockedTxn]
+	var codec keys.SQLCodec
+	ctx := context.Background()
+	srv, sqlDB, _ := serverutils.StartServer(t, base.TestServerArgs{
+		Knobs: base.TestingKnobs{
+			Store: &kvserver.StoreTestingKnobs{
+				TestingRequestFilter: func(ctx context.Context, ba *kvpb.BatchRequest) *kvpb.Error {
+					b := blocked.Load()
+					if b == nil || ba.Txn == nil {
+						return nil
+					}
+					arg, ok := ba.GetArg(kvpb.EndTxn)
+					if !ok {
+						return nil
+					}
+					if _, tableID, err := codec.DecodeTablePrefix(ba.Txn.Key); err != nil || tableID != b.tableID {
+						return nil
+					}
+					if arg.(*kvpb.EndTxnRequest).Commit {
+						b.commitOnce.Do(func() { close(b.commitBlocked) })
+						<-ctx.Done()
+						return kvpb.NewError(ctx.Err())
+					}
+					b.rollbackOnce.Do(func() { close(b.rollbackSent) })
+					<-b.unblockRollback
+					return nil
+				},
+			},
+		},
+	})
+	defer srv.Stopper().Stop(ctx)
+	codec = srv.ApplicationLayer().Codec()
+
+	runner := sqlutils.MakeSQLRunner(sqlDB)
+	runner.Exec(t, `CREATE TABLE t (id INT PRIMARY KEY)`)
+	var tableID uint32
+	runner.QueryRow(t, `SELECT 't'::REGCLASS::OID::INT`).Scan(&tableID)
+
+	type interrupt string
+	const (
+		cancelQuery      interrupt = "cancel"
+		statementTimeout interrupt = "statement_timeout"
+		txnTimeout       interrupt = "transaction_timeout"
+	)
+	var rowID int
+	for _, tc := range []struct {
+		stmt string
+		// savepoint, if set, creates a savepoint before stmt.
+		savepoint bool
+	}{
+		{stmt: `COMMIT`},
+		{stmt: `SELECT pg_sleep(30)`},
+		{stmt: `SELECT pg_sleep(30)`, savepoint: true},
+	} {
+		for _, intr := range []interrupt{cancelQuery, statementTimeout, txnTimeout} {
+			if tc.savepoint && intr == txnTimeout {
+				// The txn can't be recovered after its timeout has expired.
+				continue
+			}
+			name := fmt.Sprintf("%s/savepoint=%t/%s", tc.stmt, tc.savepoint, intr)
+			t.Run(name, func(t *testing.T) {
+				// Use a separate pool, so that the session isn't reused by other
+				// subtests if this one fails.
+				conn, err := srv.ApplicationLayer().SQLConn(t).Conn(ctx)
+				require.NoError(t, err)
+				defer func() { _ = conn.Close() }()
+				exec := func(query string) {
+					_, err := conn.ExecContext(ctx, query)
+					require.NoError(t, err)
+				}
+
+				rowID++
+				appName := fmt.Sprintf("interrupted_%d", rowID)
+				exec(`SET application_name = '` + appName + `'`)
+				// Ensure that the INSERT writes an intent, so that the rollback
+				// can't be elided.
+				exec(`SET kv_transaction_buffered_writes_enabled = false`)
+				expectedErr := "query execution canceled"
+				switch intr {
+				case cancelQuery:
+					if tc.stmt == `COMMIT` {
+						// The interrupted commit has an ambiguous outcome.
+						expectedErr = "result is ambiguous"
+					}
+				case statementTimeout:
+					exec(`SET statement_timeout = '500ms'`)
+					expectedErr = "query execution canceled due to statement timeout"
+				case txnTimeout:
+					exec(`SET transaction_timeout = '2s'`)
+					expectedErr = "query execution canceled due to transaction timeout"
+				}
+				exec(`BEGIN`)
+				exec(fmt.Sprintf(`INSERT INTO t VALUES (%d)`, rowID))
+				if tc.savepoint {
+					exec(`SAVEPOINT s`)
+				}
+
+				b := &blockedTxn{
+					tableID:         tableID,
+					commitBlocked:   make(chan struct{}),
+					rollbackSent:    make(chan struct{}),
+					unblockRollback: make(chan struct{}),
+				}
+				unblockRollback := func() { b.unblockOnce.Do(func() { close(b.unblockRollback) }) }
+				blocked.Store(b)
+				defer blocked.Store(nil)
+				defer unblockRollback()
+
+				errCh := make(chan error, 1)
+				go func() {
+					_, err := conn.ExecContext(ctx, tc.stmt)
+					errCh <- err
+				}()
+				if intr == cancelQuery {
+					if tc.stmt == `COMMIT` {
+						<-b.commitBlocked
+					}
+					// CANCEL QUERY cancels the query's context the same way that a
+					// pgwire cancel request does, but it doesn't make lib/pq discard
+					// the connection, so we can keep using it below.
+					testutils.SucceedsSoon(t, func() error {
+						var queryID string
+						if err := sqlDB.QueryRow(
+							`SELECT query_id FROM [SHOW CLUSTER QUERIES] WHERE application_name = $1`, appName,
+						).Scan(&queryID); err != nil {
+							return err
+						}
+						_, err := sqlDB.Exec(`CANCEL QUERY $1`, queryID)
+						return err
+					})
+				}
+
+				select {
+				case err := <-errCh:
+					require.ErrorContains(t, err, expectedErr)
+				case <-time.After(testutils.DefaultSucceedsSoonDuration):
+					t.Fatalf("%s didn't return while the rollback of its txn was blocked", tc.stmt)
+				}
+
+				if tc.savepoint {
+					// The KV txn must not have been rolled back, and the client must
+					// be able to recover the txn.
+					select {
+					case <-b.rollbackSent:
+						t.Fatal("unexpected rollback of txn with a savepoint")
+					default:
+					}
+					exec(`ROLLBACK TO SAVEPOINT s`)
+					var status string
+					require.NoError(t, conn.QueryRowContext(ctx, `SHOW TRANSACTION STATUS`).Scan(&status))
+					require.Equal(t, "Open", status)
+					blocked.Store(nil)
+					exec(`ROLLBACK`)
+				} else {
+					// The rollback must have been sent asynchronously. Once it is
+					// unblocked, the txn must be fully cleaned up.
+					select {
+					case <-b.rollbackSent:
+					case <-time.After(testutils.DefaultSucceedsSoonDuration):
+						t.Fatal("txn was not rolled back")
+					}
+					unblockRollback()
+					if tc.stmt != `COMMIT` {
+						// The txn is in the aborted state.
+						exec(`ROLLBACK`)
+					}
+				}
+				// The session must remain usable.
+				exec(`SET statement_timeout = 0`)
+				exec(`SET transaction_timeout = 0`)
+				var count int
+				require.NoError(t, conn.QueryRowContext(
+					ctx, `SELECT count(*) FROM t WHERE id = $1`, rowID,
+				).Scan(&count))
+				require.Zero(t, count)
+			})
+		}
+	}
+}
+
 // TestRetryableErrorDuringUpgradedTransaction ensures that a retryable error
 // that happens during a transaction that was upgraded from an implicit
 // transaction into an explicit transaction does not cause the BEGIN to be

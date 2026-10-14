@@ -884,10 +884,6 @@ func (ex *connExecutor) execStmtInOpenState(
 			res.SetError(errToPush)
 			retPayload = eventNonRetryableErrPayload{err: errToPush}
 			logErr = errToPush
-			// Cancel the txn if we are inside an implicit txn too.
-			if ex.implicitTxn() && ex.state.txnCancelFn != nil {
-				ex.state.txnCancelFn()
-			}
 		}
 
 		// If the query timed out, we intercept the error, payload, and event here
@@ -909,15 +905,6 @@ func (ex *connExecutor) execStmtInOpenState(
 			res.SetError(sqlerrors.QueryTimeoutError)
 			retPayload = eventNonRetryableErrPayload{err: sqlerrors.QueryTimeoutError}
 			logErr = sqlerrors.QueryTimeoutError
-			// If we are inside an implicit txn, also cancel the txn's context
-			// so that we don't get stuck waiting for a synchronous rollback
-			// (see #124987). We must NOT do this for explicit txns: cancelling
-			// the txn context poisons the kv.Txn for the remainder of the
-			// transaction and prevents the client from recovering it via
-			// ROLLBACK TO SAVEPOINT (see #173874).
-			if ex.implicitTxn() && ex.state.txnCancelFn != nil {
-				ex.state.txnCancelFn()
-			}
 		} else if txnTimedOut {
 			retEv = eventNonRetryableErr{
 				IsCommit: fsm.FromBool(isCommit(ast)),
@@ -927,6 +914,7 @@ func (ex *connExecutor) execStmtInOpenState(
 			logErr = sqlerrors.TxnTimeoutError
 		}
 
+		ex.maybeCancelTxnCtxAfterInterrupt(ctx, retEv)
 	}(ctx, res)
 
 	switch s := ast.(type) {
@@ -1809,10 +1797,12 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 				resToPushErr.SetError(errToPush)
 				retPayload = eventNonRetryableErrPayload{err: errToPush}
 				vars.logErr = errToPush
-				// Cancel the txn if we are inside an implicit txn too.
-				if ex.implicitTxn() && ex.state.txnCancelFn != nil {
-					ex.state.txnCancelFn()
-				}
+				// For pausable portals, this closure may run after the call to
+				// maybeCancelTxnCtxAfterInterrupt at the end of the enclosing
+				// defer, which then saw retEv before it was overwritten above.
+				// Cancelling the txn context is idempotent, so calling it again
+				// is safe.
+				ex.maybeCancelTxnCtxAfterInterrupt(cancelQueryCtx, retEv)
 			}
 		})
 
@@ -1835,15 +1825,6 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 			res.SetError(sqlerrors.QueryTimeoutError)
 			retPayload = eventNonRetryableErrPayload{err: sqlerrors.QueryTimeoutError}
 			vars.logErr = sqlerrors.QueryTimeoutError
-			// If we are inside an implicit txn, also cancel the txn's context
-			// so that we don't get stuck waiting for a synchronous rollback
-			// (see #124987). We must NOT do this for explicit txns: cancelling
-			// the txn context poisons the kv.Txn for the remainder of the
-			// transaction and prevents the client from recovering it via
-			// ROLLBACK TO SAVEPOINT (see #173874).
-			if ex.implicitTxn() && ex.state.txnCancelFn != nil {
-				ex.state.txnCancelFn()
-			}
 		} else if txnTimedOut {
 			retEv = eventNonRetryableErr{
 				IsCommit: fsm.FromBool(isCommit(vars.ast)),
@@ -1853,6 +1834,7 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 			vars.logErr = sqlerrors.TxnTimeoutError
 		}
 
+		ex.maybeCancelTxnCtxAfterInterrupt(ctx, retEv)
 	}(ctx, res)
 
 	switch s := vars.ast.(type) {
@@ -2398,6 +2380,51 @@ func (ex *connExecutor) resetTransactionOnSchemaChangeRetry(ctx context.Context)
 	}
 	ex.state.mu.txn = newTxn
 	return nil
+}
+
+// maybeCancelTxnCtxAfterInterrupt cancels the transaction's context if the
+// statement that just executed was interrupted (by a cancel request,
+// statement_timeout, or transaction_timeout, all of which cancel stmtCtx) and
+// the transition for ev rolls back the KV txn. Cancelling the transaction's
+// context makes that rollback asynchronous (see kv.Txn.Rollback), so the
+// client receives its error promptly even if the rollback can't complete, for
+// example because the range holding the txn record has lost quorum (see
+// cockroachdb/cockroach#124987 and cockroachlabs/cockroach#13692).
+//
+// The transaction's context must stay intact if the txn remains usable after
+// the error: cancelling it poisons the kv.Txn for the remainder of the SQL txn
+// and prevents the client from recovering via ROLLBACK TO SAVEPOINT (see
+// cockroachdb/cockroach#173874).
+func (ex *connExecutor) maybeCancelTxnCtxAfterInterrupt(stmtCtx context.Context, ev fsm.Event) {
+	if stmtCtx.Err() == nil || ex.state.txnCancelFn == nil {
+		return
+	}
+	if errEventRollsBackKVTxn(ev, ex.implicitTxn(), ex.state.mu.hasSavepoints) {
+		ex.state.txnCancelFn()
+	}
+}
+
+// errEventRollsBackKVTxn returns whether the transition for the given event,
+// emitted by a statement executed in the Open state of an implicit or explicit
+// txn, rolls back the KV txn. It must be kept in sync with the transitions in
+// conn_fsm.go, which TestErrEventRollsBackKVTxn verifies.
+func errEventRollsBackKVTxn(ev fsm.Event, implicitTxn, hasSavepoints bool) bool {
+	switch e := ev.(type) {
+	case eventNonRetryableErr:
+		// Implicit txns and COMMIT move to NoTxn via cleanupAndFinishOnError.
+		// Other statements in explicit txns move to Aborted and roll back the KV
+		// txn only if there are no savepoints that the client could roll back
+		// to.
+		return implicitTxn || e.IsCommit.Get() || !hasSavepoints
+	case eventRetryableErr:
+		// Errors that are retried automatically keep the KV txn. Otherwise,
+		// implicit txns and COMMIT move to NoTxn via cleanupAndFinishOnError,
+		// while other statements in explicit txns move to Aborted without
+		// rolling back, so that the client can retry the txn.
+		return !e.CanAutoRetry.Get() && (implicitTxn || e.IsCommit.Get())
+	default:
+		return false
+	}
 }
 
 // commitSQLTransaction executes a commit after the execution of a
