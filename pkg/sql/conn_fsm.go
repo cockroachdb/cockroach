@@ -305,6 +305,10 @@ var TxnStateTransitions = fsm.Compile(fsm.Pattern{
 	},
 
 	// Open
+	//
+	// Note that changing which of the transitions from the Open state roll back
+	// the KV txn requires updating errEventRollsBackKVTxn, which
+	// TestErrEventRollsBackKVTxn verifies.
 	stateOpen{ImplicitTxn: fsm.Any, WasUpgraded: fsm.Any}: {
 		eventTxnFinishCommitted{}: {
 			Description: "COMMIT, or after a statement running as an implicit txn",

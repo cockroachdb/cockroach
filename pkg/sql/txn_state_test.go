@@ -8,7 +8,9 @@ package sql
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cockroachdb/cockroach/pkg/kv"
@@ -48,12 +50,21 @@ type testContext struct {
 }
 
 func makeTestContext(stopper *stop.Stopper) testContext {
+	return makeTestContextWithSender(stopper, func(
+		context.Context, *roachpb.Transaction, *kvpb.BatchRequest,
+	) (*kvpb.BatchResponse, *kvpb.Error) {
+		return nil, nil
+	})
+}
+
+// makeTestContextWithSender is like makeTestContext, but the KV requests of
+// all txns are sent to the given function.
+func makeTestContextWithSender(
+	stopper *stop.Stopper,
+	sender func(context.Context, *roachpb.Transaction, *kvpb.BatchRequest) (*kvpb.BatchResponse, *kvpb.Error),
+) testContext {
 	clock := hlc.NewClockForTesting(timeutil.NewManualTime(timeutil.Unix(0, 123)))
-	factory := kv.MakeMockTxnSenderFactory(
-		func(context.Context, *roachpb.Transaction, *kvpb.BatchRequest,
-		) (*kvpb.BatchResponse, *kvpb.Error) {
-			return nil, nil
-		})
+	factory := kv.MakeMockTxnSenderFactory(sender)
 
 	settings := cluster.MakeTestingClusterSettings()
 	ambient := log.MakeTestingAmbientCtxWithNewTracer()
@@ -957,5 +968,126 @@ func TestTransitions(t *testing.T) {
 				strings.Contains(ts.mu.autoRetryReason.Error(), tc.expAutoRetryError)
 			}
 		})
+	}
+}
+
+// TestErrEventRollsBackKVTxn verifies that errEventRollsBackKVTxn returns true
+// if and only if the state machine rolls back the KV txn. It applies every
+// event that the state machine accepts in every variant of the Open state,
+// with and without savepoints, after leaving the KV txn in each state in which
+// the execution can generate that event.
+func TestErrEventRollsBackKVTxn(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	stopper := stop.NewStopper()
+	defer stopper.Stop(ctx)
+	var rollbacks atomic.Int64
+	testCon := makeTestContextWithSender(stopper, func(
+		_ context.Context, _ *roachpb.Transaction, ba *kvpb.BatchRequest,
+	) (*kvpb.BatchResponse, *kvpb.Error) {
+		if et, ok := ba.GetArg(kvpb.EndTxn); ok && !et.(*kvpb.EndTxnRequest).Commit {
+			rollbacks.Add(1)
+		}
+		return nil, nil
+	})
+
+	// setup puts the KV txn into the state that the execution leaves it in
+	// before generating an event, and returns the event's payload.
+	type setup func(t *testing.T, ts *txnState) fsm.EventPayload
+	unfinalized := func(*testing.T, *txnState) fsm.EventPayload { return nil }
+	committed := func(t *testing.T, ts *txnState) fsm.EventPayload {
+		require.NoError(t, ts.mu.txn.Commit(ts.Ctx))
+		return nil
+	}
+	rolledBack := func(t *testing.T, ts *txnState) fsm.EventPayload {
+		require.NoError(t, ts.mu.txn.Rollback(ts.Ctx))
+		return nil
+	}
+	// setupsForEvent returns, keyed by name, the ways in which the execution
+	// can leave the KV txn before generating the given event in the Open state.
+	setupsForEvent := func(ev fsm.Event) map[string]setup {
+		switch ev.(type) {
+		case eventNonRetryableErr:
+			return map[string]setup{"": func(*testing.T, *txnState) fsm.EventPayload {
+				return eventNonRetryableErrPayload{err: errors.New("test non-retryable err")}
+			}}
+		case eventRetryableErr:
+			return map[string]setup{"": func(_ *testing.T, ts *txnState) fsm.EventPayload {
+				return eventRetryableErrPayload{
+					err:    ts.mu.txn.GenerateForcedRetryableErr(ctx, "test retryable err"),
+					rewCap: rewindCapability{rewindPos: CmdPos(12)},
+				}
+			}}
+		case eventTxnUpgradeToExplicit, eventTxnRestart:
+			return map[string]setup{"": unfinalized}
+		case eventTxnFinishCommitted, eventTxnFinishCommittedPLpgSQL, eventTxnCommittedDueToDDL,
+			eventTxnCommittedWithShowCommitTimestamp, eventTxnReleased:
+			return map[string]setup{"": committed}
+		case eventTxnFinishAborted, eventTxnFinishAbortedPLpgSQL:
+			return map[string]setup{"": rolledBack}
+		case eventTxnFinishPrepared:
+			return map[string]setup{
+				"prepared": func(t *testing.T, ts *txnState) fsm.EventPayload {
+					require.NoError(t, ts.mu.txn.Prepare(ts.Ctx))
+					return nil
+				},
+				// If PREPARE TRANSACTION fails, the execution rolls back the txn.
+				"failed": func(t *testing.T, ts *txnState) fsm.EventPayload {
+					rolledBack(t, ts)
+					return eventTxnFinishPreparedErrPayload{err: errors.New("test prepare err")}
+				},
+			}
+		default:
+			t.Fatalf("no setup for %T: add the KV txn state and payload that the "+
+				"execution produces before generating this event", ev)
+			return nil
+		}
+	}
+
+	type testCase struct {
+		name  string
+		state stateOpen
+		ev    fsm.Event
+		setup setup
+	}
+	var testCases []testCase
+	for s, events := range TxnStateTransitions.GetExpanded() {
+		state, ok := s.(stateOpen)
+		if !ok {
+			continue
+		}
+		for ev := range events {
+			for setupName, setup := range setupsForEvent(ev) {
+				name := fmt.Sprintf("implicit=%t/upgraded=%t/%s%+v",
+					state.ImplicitTxn.Get(), state.WasUpgraded.Get(),
+					strings.TrimPrefix(fmt.Sprintf("%T", ev), "sql."), ev)
+				if setupName != "" {
+					name += "/" + setupName
+				}
+				testCases = append(testCases, testCase{name: name, state: state, ev: ev, setup: setup})
+			}
+		}
+	}
+	slices.SortFunc(testCases, func(a, b testCase) int { return strings.Compare(a.name, b.name) })
+
+	for _, tc := range testCases {
+		for _, hasSavepoints := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/hasSavepoints=%t", tc.name, hasSavepoints), func(t *testing.T) {
+				_, ts := testCon.createOpenState(explicitTxn)
+				ts.mu.hasSavepoints = hasSavepoints
+				payload := tc.setup(t, ts)
+
+				// Only count the rollbacks performed by the state machine.
+				rollbacks.Store(0)
+				m := fsm.MakeMachine(TxnStateTransitions, tc.state, ts)
+				require.NoError(t, m.ApplyWithPayload(ctx, tc.ev, payload))
+				require.Equal(t,
+					errEventRollsBackKVTxn(tc.ev, tc.state.ImplicitTxn.Get(), hasSavepoints),
+					rollbacks.Load() > 0,
+				)
+			})
+		}
 	}
 }
