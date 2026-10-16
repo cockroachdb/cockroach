@@ -9,6 +9,7 @@ import (
 	"context"
 	gosql "database/sql"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cockroachdb/cockroach/pkg/base"
@@ -1054,4 +1055,96 @@ func TestIndexDescriptorUpdateForImplicitColumns(t *testing.T) {
 		require.EqualValues(t, []descpb.ColumnID{1}, indexes[1].CollectKeySuffixColumnIDs().Ordered())
 		require.Empty(t, indexes[1].CollectSecondaryStoredColumnIDs().Ordered())
 	})
+}
+
+// TestRegionalByRowUniqueIndexAddDoesNotTrustUnvalidatedUniqueness verifies
+// that the optimizer does not treat a unique index's columns as a key while
+// CREATE UNIQUE INDEX runs on a REGIONAL BY ROW table with duplicates.
+func TestRegionalByRowUniqueIndexAddDoesNotTrustUnvalidatedUniqueness(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	// When block is set, the schema change sends a channel on reached before
+	// validating the new index and waits for it to be closed.
+	var block atomic.Bool
+	reached := make(chan chan struct{})
+	pause := func() {
+		if block.CompareAndSwap(true, false) {
+			resume := make(chan struct{})
+			reached <- resume
+			<-resume
+		}
+	}
+	knobs := base.TestingKnobs{
+		JobsTestingKnobs: jobs.NewTestingKnobsWithShortIntervals(),
+		SQLDeclarativeSchemaChanger: &scexec.TestingKnobs{
+			BeforeStage: func(p scplan.Plan, stageIdx int) error {
+				for _, op := range p.Stages[stageIdx].EdgeOps {
+					if _, ok := op.(*scop.ValidateIndex); ok {
+						pause()
+						break
+					}
+				}
+				return nil
+			},
+		},
+		SQLSchemaChanger: &sql.SchemaChangerTestingKnobs{
+			RunBeforeIndexValidation: func() error {
+				pause()
+				return nil
+			},
+		},
+	}
+	_, sqlDB, cleanup := multiregionccltestutils.TestingCreateMultiRegionCluster(
+		t, 3 /* numServers */, knobs,
+	)
+	defer cleanup()
+	tdb := sqlutils.MakeSQLRunner(sqlDB)
+	tdb.Exec(t, `CREATE DATABASE db WITH PRIMARY REGION "us-east1" REGIONS "us-east2"`)
+
+	for _, scMode := range []string{"on", "off"} {
+		t.Run("declarative_schema_changer="+scMode, func(t *testing.T) {
+			tdb.Exec(t, `DROP TABLE IF EXISTS db.t`)
+			tdb.Exec(t, `
+CREATE TABLE db.t (
+  id INT PRIMARY KEY,
+  y INT NOT NULL
+) WITH (schema_locked = false) LOCALITY REGIONAL BY ROW`)
+			tdb.Exec(t, `
+INSERT INTO db.t (crdb_region, id, y) VALUES ('us-east1', 1, 5), ('us-east2', 2, 5)`)
+
+			ctx := context.Background()
+			block.Store(true)
+			errCh := make(chan error, 1)
+			go func() {
+				conn, err := sqlDB.Conn(ctx)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				if _, err := conn.ExecContext(
+					ctx, `SET use_declarative_schema_changer = `+scMode,
+				); err != nil {
+					errCh <- err
+					return
+				}
+				_, err = conn.ExecContext(ctx, `CREATE UNIQUE INDEX t_y_key ON db.t (y)`)
+				errCh <- err
+			}()
+
+			var resume chan struct{}
+			select {
+			case resume = <-reached:
+			case err := <-errCh:
+				block.Store(false)
+				t.Fatalf("schema change finished before validation: %v", err)
+			}
+			// Resume before asserting so a failure doesn't leave the job blocked.
+			distinctDuringAdd := tdb.QueryStr(t, `SELECT DISTINCT y FROM db.t`)
+			close(resume)
+			require.Regexp(t, "could not create unique constraint|duplicate key value", <-errCh)
+			require.Equal(t, [][]string{{"5"}}, distinctDuringAdd)
+		})
+	}
 }
