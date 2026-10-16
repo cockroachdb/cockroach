@@ -1158,9 +1158,7 @@ func newOptTable(
 					// One would assume that this would be idx.Ordinal(), but they can differ during schema change
 					tombstoneIndexOrdinal: i,
 					predicate:             idx.GetPredicate(),
-					// TODO(rytaft): will we ever support an unvalidated unique constraint
-					// here?
-					validity: descpb.ConstraintValidity_Validated,
+					validity:              synthesizedUniqueConstraintValidity(idx),
 				})
 			} else if idx.IsSharded() {
 				// Add unique constraint for hash sharded indexes.
@@ -1170,7 +1168,7 @@ func newOptTable(
 					columns:                            idx.IndexDesc().KeyColumnIDs[idx.IndexDesc().ExplicitColumnStartIdx():],
 					withoutIndex:                       true,
 					predicate:                          idx.GetPredicate(),
-					validity:                           descpb.ConstraintValidity_Validated,
+					validity:                           synthesizedUniqueConstraintValidity(idx),
 					uniquenessGuaranteedByAnotherIndex: true,
 				})
 			}
@@ -1286,6 +1284,22 @@ func newOptTable(
 	}
 
 	return ot, nil
+}
+
+// synthesizedUniqueConstraintValidity returns the validity of the UNIQUE
+// WITHOUT INDEX constraint synthesized for an implicitly partitioned or
+// hash-sharded unique index. The constraint is enforced on writes for any
+// deletable index, but only holds for existing rows once the index is public.
+func synthesizedUniqueConstraintValidity(idx catalog.Index) descpb.ConstraintValidity {
+	switch {
+	case idx.Dropped():
+		return descpb.ConstraintValidity_Dropping
+	case idx.Adding():
+		// This includes public indexes hidden during a primary key change.
+		return descpb.ConstraintValidity_Validating
+	default:
+		return descpb.ConstraintValidity_Validated
+	}
 }
 
 // ID is part of the cat.Object interface.
