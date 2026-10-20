@@ -939,9 +939,10 @@ func TestStatementTimeoutRollbackToSavepoint(t *testing.T) {
 
 // TestInterruptedStatementDoesNotWaitForRollback verifies that when a
 // statement in an explicit txn is interrupted by a cancel request,
-// statement_timeout, or transaction_timeout, and the resulting error rolls
-// back the KV txn, the error is returned to the client without waiting for
-// that rollback. This matters when the rollback can't complete, for example
+// statement_timeout, or transaction_timeout, either while executing or because
+// the timeout expired before it started executing, and the resulting error
+// rolls back the KV txn, the error is returned to the client without waiting
+// for that rollback. This matters when the rollback can't complete, for example
 // because the range holding the txn record has lost quorum.
 //
 // This is a regression test for cockroachlabs/cockroach#13692. It also verifies
@@ -1013,6 +1014,11 @@ func TestInterruptedStatementDoesNotWaitForRollback(t *testing.T) {
 		cancelQuery      interrupt = "cancel"
 		statementTimeout interrupt = "statement_timeout"
 		txnTimeout       interrupt = "transaction_timeout"
+		// The expired variants set the timeout right before the statement, to a
+		// value that has already elapsed by the time the statement is checked
+		// against it, so that the statement never starts executing.
+		statementTimeoutExpired interrupt = "statement_timeout_expired"
+		txnTimeoutExpired       interrupt = "transaction_timeout_expired"
 	)
 	var rowID int
 	for _, tc := range []struct {
@@ -1024,8 +1030,10 @@ func TestInterruptedStatementDoesNotWaitForRollback(t *testing.T) {
 		{stmt: `SELECT pg_sleep(30)`},
 		{stmt: `SELECT pg_sleep(30)`, savepoint: true},
 	} {
-		for _, intr := range []interrupt{cancelQuery, statementTimeout, txnTimeout} {
-			if tc.savepoint && intr == txnTimeout {
+		for _, intr := range []interrupt{
+			cancelQuery, statementTimeout, txnTimeout, statementTimeoutExpired, txnTimeoutExpired,
+		} {
+			if tc.savepoint && (intr == txnTimeout || intr == txnTimeoutExpired) {
 				// The txn can't be recovered after its timeout has expired.
 				continue
 			}
@@ -1048,6 +1056,8 @@ func TestInterruptedStatementDoesNotWaitForRollback(t *testing.T) {
 				// can't be elided.
 				exec(`SET kv_transaction_buffered_writes_enabled = false`)
 				expectedErr := "query execution canceled"
+				// setTimeoutInTxn, if set, is executed right before the statement.
+				var setTimeoutInTxn string
 				switch intr {
 				case cancelQuery:
 					if tc.stmt == `COMMIT` {
@@ -1060,11 +1070,24 @@ func TestInterruptedStatementDoesNotWaitForRollback(t *testing.T) {
 				case txnTimeout:
 					exec(`SET transaction_timeout = '2s'`)
 					expectedErr = "query execution canceled due to transaction timeout"
+				case statementTimeoutExpired:
+					// SET statements are exempt from the statement timeout.
+					setTimeoutInTxn = `SET statement_timeout = '1us'`
+					expectedErr = "query execution canceled due to statement timeout"
+				case txnTimeoutExpired:
+					// The SET itself is checked against the previous (disabled)
+					// transaction timeout, and no timer is started after it since the
+					// new timeout has already expired.
+					setTimeoutInTxn = `SET transaction_timeout = '1us'`
+					expectedErr = "query execution canceled due to transaction timeout"
 				}
 				exec(`BEGIN`)
 				exec(fmt.Sprintf(`INSERT INTO t VALUES (%d)`, rowID))
 				if tc.savepoint {
 					exec(`SAVEPOINT s`)
+				}
+				if setTimeoutInTxn != "" {
+					exec(setTimeoutInTxn)
 				}
 
 				b := &blockedTxn{
@@ -1122,6 +1145,7 @@ func TestInterruptedStatementDoesNotWaitForRollback(t *testing.T) {
 					require.NoError(t, conn.QueryRowContext(ctx, `SHOW TRANSACTION STATUS`).Scan(&status))
 					require.Equal(t, "Open", status)
 					blocked.Store(nil)
+					exec(`SET statement_timeout = 0`)
 					exec(`ROLLBACK`)
 				} else {
 					// The rollback must have been sent asynchronously. Once it is
