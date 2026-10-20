@@ -8,12 +8,14 @@ package stats
 import (
 	"container/heap"
 	"context"
+	"slices"
 
 	"github.com/cockroachdb/cockroach/pkg/sql/memsize"
 	"github.com/cockroachdb/cockroach/pkg/sql/rowenc"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/sql/sqlerrors"
 	"github.com/cockroachdb/cockroach/pkg/sql/types"
+	"github.com/cockroachdb/cockroach/pkg/util/buildutil"
 	"github.com/cockroachdb/cockroach/pkg/util/intsets"
 	"github.com/cockroachdb/cockroach/pkg/util/mon"
 	"github.com/cockroachdb/errors"
@@ -249,24 +251,18 @@ func (sr *SampleReservoir) copyRow(
 			sr.scratch[i].Datum = tree.DNull
 			continue
 		}
-		// If we've already decoded this EncDatum, unset the decoded datum. We
-		// do so in order to not accumulate a bounded memory leak by keeping the
-		// datum that came from the DatumAlloc elsewhere (which would share the
-		// underlying slice with 15 another datums).
-		//
-		// (This should only happen for datums needed for evaluating the virtual
-		// computed column expressions in the tableReader which should be rare.)
-		if src[i].EncodedBytes() != nil {
-			src[i].Datum = nil
-		}
-		// Copy only the decoded datum to ensure that we remove any reference to
-		// the encoded bytes. The encoded bytes would have been scanned in a batch
-		// of ~10000 rows, so we must delete the reference to allow the garbage
-		// collector to release the memory from the batch.
-		if err := src[i].EnsureDecoded(sr.colTypes[i], nil /* da */); err != nil {
+		if src[i].Datum != nil {
+			// The datum has already been decoded elsewhere, possibly via a
+			// tree.DatumAlloc (e.g. by the tableReader rendering all columns
+			// when collecting stats on virtual computed columns), so we must
+			// not keep the datum itself.
+			src[i].Datum = copyDatumFromAlloc(src[i].Datum)
+		} else if err := src[i].EnsureDecoded(sr.colTypes[i], nil /* da */); err != nil {
 			return err
 		}
 		beforeRowSize += int64(dst[i].Size())
+		// Keep the decoded datum only, so that the sample never references the
+		// (possibly batch-shared) encoded bytes.
 		sr.scratch[i] = rowenc.DatumToEncDatum(sr.colTypes[i], src[i].Datum)
 		afterSize := sr.scratch[i].Size()
 
@@ -291,6 +287,115 @@ func (sr *SampleReservoir) copyRow(
 }
 
 const maxBytesPerSample = 400
+
+// copyDatumFromAlloc returns a datum equal to d that doesn't share memory with
+// any other datums that might have been allocated via the same
+// tree.DatumAlloc.
+//
+// DatumAlloc allocates datums in batches backed by a shared slice (e.g. 16
+// DStrings at a time), so keeping a reference to a single datum from a batch
+// keeps alive all other datums in it as well as everything they reference
+// (cockroachdb/cockroach#147553). Datums are immutable, so it is sufficient to
+// allocate new datum objects, as well as new elements for tuples and arrays.
+// Spatial objects are the exception: small ones also share the EWKB buffer, so
+// it is copied too.
+func copyDatumFromAlloc(d tree.Datum) tree.Datum {
+	if d == tree.DNull {
+		// DNull's type is unexported, so it can't be listed in the type switch.
+		return d
+	}
+	switch t := d.(type) {
+	case *tree.DInt:
+		return newCopy(*t)
+	case *tree.DFloat:
+		return newCopy(*t)
+	case *tree.DDecimal:
+		return newCopy(*t)
+	case *tree.DString:
+		return newCopy(*t)
+	case *tree.DBytes:
+		return newCopy(*t)
+	case *tree.DEncodedKey:
+		return newCopy(*t)
+	case *tree.DBitArray:
+		return newCopy(*t)
+	case *tree.DDate:
+		return newCopy(*t)
+	case *tree.DTime:
+		return newCopy(*t)
+	case *tree.DTimeTZ:
+		return newCopy(*t)
+	case *tree.DTimestamp:
+		return newCopy(*t)
+	case *tree.DTimestampTZ:
+		return newCopy(*t)
+	case *tree.DInterval:
+		return newCopy(*t)
+	case *tree.DUuid:
+		return newCopy(*t)
+	case *tree.DIPAddr:
+		return newCopy(*t)
+	case *tree.DJSON:
+		return newCopy(*t)
+	case *tree.DJsonpath:
+		return newCopy(*t)
+	case *tree.DEnum:
+		return newCopy(*t)
+	case *tree.DBox2D:
+		return newCopy(*t)
+	case *tree.DPGLSN:
+		return newCopy(*t)
+	case *tree.DOid:
+		return newCopy(*t)
+	case *tree.DVoid:
+		return newCopy(*t)
+	case *tree.DGeography:
+		res := *t
+		so := res.SpatialObjectRef()
+		so.EWKB = slices.Clone(so.EWKB)
+		return &res
+	case *tree.DGeometry:
+		res := *t
+		so := res.SpatialObjectRef()
+		so.EWKB = slices.Clone(so.EWKB)
+		return &res
+	case *tree.DTuple:
+		res := *t
+		res.D = make(tree.Datums, len(t.D))
+		for i := range t.D {
+			res.D[i] = copyDatumFromAlloc(t.D[i])
+		}
+		return &res
+	case *tree.DArray:
+		res := *t
+		res.Array = make(tree.Datums, len(t.Array))
+		for i := range t.Array {
+			res.Array[i] = copyDatumFromAlloc(t.Array[i])
+		}
+		return &res
+	case *tree.DOidWrapper:
+		return &tree.DOidWrapper{Wrapped: copyDatumFromAlloc(t.Wrapped), Oid: t.Oid}
+	case *tree.DBool, *tree.DCollatedString, *tree.DPGVector,
+		*tree.DTSQuery, *tree.DTSVector, *tree.Placeholder:
+		// These datums are never allocated in batches:
+		// - DBool is a singleton;
+		// - DCollatedString is allocated individually;
+		// - DPGVector, DTSQuery, and DTSVector are allocated outside
+		//   the DatumAlloc;
+		// - Placeholder never appears in rows.
+		return d
+	default:
+		if buildutil.CrdbTestBuild {
+			panic(errors.AssertionFailedf("unhandled datum type %T", d))
+		}
+		return d
+	}
+}
+
+// newCopy returns a pointer to a newly allocated copy of v.
+func newCopy[T any](v T) *T {
+	return &v
+}
 
 // truncateDatum truncates large datums to avoid using excessive memory or disk
 // space. It performs a best-effort attempt to return a datum that is similar
