@@ -717,7 +717,7 @@ func (ex *connExecutor) execStmtInOpenState(
 
 		if timerDuration < 0 && !txnAborted {
 			txnTimedOut = true
-			return makeErrEvent(sqlerrors.TxnTimeoutError)
+			return ex.makeExpiredTimeoutErrEvent(sqlerrors.TxnTimeoutError, ast)
 		}
 
 		if timerDuration > 0 {
@@ -740,7 +740,7 @@ func (ex *connExecutor) execStmtInOpenState(
 		// There's no need to proceed with execution if the timer has already expired.
 		if timerDuration < 0 {
 			queryTimedOut = true
-			return makeErrEvent(sqlerrors.QueryTimeoutError)
+			return ex.makeExpiredTimeoutErrEvent(sqlerrors.QueryTimeoutError, ast)
 		}
 		queryDoneAfterFunc = make(chan struct{}, 1)
 		queryTimeoutTicker = time.AfterFunc(
@@ -914,7 +914,7 @@ func (ex *connExecutor) execStmtInOpenState(
 			logErr = sqlerrors.TxnTimeoutError
 		}
 
-		ex.maybeCancelTxnCtxAfterInterrupt(ctx, retEv)
+		ex.maybeCancelTxnCtxAfterInterrupt(ctx.Err() != nil, retEv)
 	}(ctx, res)
 
 	switch s := ast.(type) {
@@ -1598,7 +1598,7 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 
 		if timerDuration < 0 && !txnAborted {
 			txnTimedOut = true
-			return makeErrEvent(sqlerrors.TxnTimeoutError)
+			return ex.makeExpiredTimeoutErrEvent(sqlerrors.TxnTimeoutError, vars.ast)
 		}
 
 		if timerDuration > 0 {
@@ -1621,7 +1621,7 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 		// There's no need to proceed with execution if the timer has already expired.
 		if timerDuration < 0 {
 			queryTimedOut = true
-			return makeErrEvent(sqlerrors.QueryTimeoutError)
+			return ex.makeExpiredTimeoutErrEvent(sqlerrors.QueryTimeoutError, vars.ast)
 		}
 		queryDoneAfterFunc = make(chan struct{}, 1)
 		queryTimeoutTicker = time.AfterFunc(
@@ -1802,7 +1802,7 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 				// defer, which then saw retEv before it was overwritten above.
 				// Cancelling the txn context is idempotent, so calling it again
 				// is safe.
-				ex.maybeCancelTxnCtxAfterInterrupt(cancelQueryCtx, retEv)
+				ex.maybeCancelTxnCtxAfterInterrupt(cancelQueryCtx.Err() != nil, retEv)
 			}
 		})
 
@@ -1834,7 +1834,7 @@ func (ex *connExecutor) execStmtInOpenStateWithPausablePortal(
 			vars.logErr = sqlerrors.TxnTimeoutError
 		}
 
-		ex.maybeCancelTxnCtxAfterInterrupt(ctx, retEv)
+		ex.maybeCancelTxnCtxAfterInterrupt(ctx.Err() != nil, retEv)
 	}(ctx, res)
 
 	switch s := vars.ast.(type) {
@@ -2382,21 +2382,34 @@ func (ex *connExecutor) resetTransactionOnSchemaChangeRetry(ctx context.Context)
 	return nil
 }
 
+// makeExpiredTimeoutErrEvent returns the event and payload for a statement
+// whose statement_timeout or transaction_timeout (indicated by err) expired
+// before it started executing.
+func (ex *connExecutor) makeExpiredTimeoutErrEvent(
+	err error, stmt tree.Statement,
+) (fsm.Event, fsm.EventPayload, error) {
+	ev, payload := ex.makeErrEvent(err, stmt)
+	ex.maybeCancelTxnCtxAfterInterrupt(true /* interrupted */, ev)
+	return ev, payload, nil
+}
+
 // maybeCancelTxnCtxAfterInterrupt cancels the transaction's context if the
-// statement that just executed was interrupted (by a cancel request,
-// statement_timeout, or transaction_timeout, all of which cancel stmtCtx) and
-// the transition for ev rolls back the KV txn. Cancelling the transaction's
-// context makes that rollback asynchronous (see kv.Txn.Rollback), so the
-// client receives its error promptly even if the rollback can't complete, for
-// example because the range holding the txn record has lost quorum (see
-// cockroachdb/cockroach#124987 and cockroachlabs/cockroach#13692).
+// statement was interrupted and the transition for ev rolls back the KV txn. A
+// statement is interrupted if a cancel request, statement_timeout, or
+// transaction_timeout canceled it while it was executing, or if its
+// statement_timeout or transaction_timeout expired before it started
+// executing. Cancelling the transaction's context makes that rollback
+// asynchronous (see kv.Txn.Rollback), so the client receives its error promptly
+// even if the rollback can't complete, for example because the range holding
+// the txn record has lost quorum (see cockroachdb/cockroach#124987 and
+// cockroachlabs/cockroach#13692).
 //
 // The transaction's context must stay intact if the txn remains usable after
 // the error: cancelling it poisons the kv.Txn for the remainder of the SQL txn
 // and prevents the client from recovering via ROLLBACK TO SAVEPOINT (see
 // cockroachdb/cockroach#173874).
-func (ex *connExecutor) maybeCancelTxnCtxAfterInterrupt(stmtCtx context.Context, ev fsm.Event) {
-	if stmtCtx.Err() == nil || ex.state.txnCancelFn == nil {
+func (ex *connExecutor) maybeCancelTxnCtxAfterInterrupt(interrupted bool, ev fsm.Event) {
+	if !interrupted || ex.state.txnCancelFn == nil {
 		return
 	}
 	if errEventRollsBackKVTxn(ev, ex.implicitTxn(), ex.state.mu.hasSavepoints) {
