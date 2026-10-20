@@ -248,6 +248,8 @@ func (a *DatumAlloc) NewDCollatedString(contents string, locale string) (*DColla
 	if a == nil {
 		return NewDCollatedString(contents, locale, &CollationEnvironment{})
 	}
+	// Note that if we ever change this to allocate DCollatedString from the
+	// DatumAlloc's buffer, stats.copyDatumFromAlloc will need an update.
 	return NewDCollatedString(contents, locale, &a.env)
 }
 
@@ -737,7 +739,7 @@ func (a *DatumAlloc) NewDTuple(v DTuple) *DTuple {
 }
 
 // NewDOid allocates a DOid.
-func (a *DatumAlloc) NewDOid(v DOid) Datum {
+func (a *DatumAlloc) NewDOid(v DOid) *DOid {
 	if a == nil {
 		r := new(DOid)
 		*r = v
