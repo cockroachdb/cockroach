@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/cockroachdb/cockroach/pkg/server/telemetry"
+	"github.com/cockroachdb/cockroach/pkg/settings"
 	"github.com/cockroachdb/cockroach/pkg/sql/appstatspb"
 	"github.com/cockroachdb/cockroach/pkg/sql/clusterunique"
 	"github.com/cockroachdb/cockroach/pkg/sql/flowinfra"
@@ -250,13 +251,34 @@ func (e emptyPreparedStatements) Delete(context.Context, string) bool {
 func (e emptyPreparedStatements) DeleteAll(context.Context) {
 }
 
+// multipleActivePortalsClusterSettingName is the name of the cluster setting
+// that controls whether the multiple_active_portals_enabled session variable
+// has any effect.
+const multipleActivePortalsClusterSettingName = "sql.pgwire.multiple_active_portals.enabled"
+
+// multipleActivePortalsEnabled is a cluster-wide kill switch for the multiple
+// active portals (pausable portals) preview feature. When it is false, portals
+// are never made pausable, regardless of the multiple_active_portals_enabled
+// session variable. This allows operators to prevent users from opting into the
+// preview feature, which non-admin users otherwise can do for their own
+// sessions.
+var multipleActivePortalsEnabled = settings.RegisterBoolSetting(
+	settings.ApplicationLevel,
+	multipleActivePortalsClusterSettingName,
+	"if false, the multiple active portals preview feature is disabled and the "+
+		"multiple_active_portals_enabled session variable has no effect",
+	true,
+	settings.WithPublic,
+)
+
 // PortalPausablity mark if the portal is pausable and the reason. This is
 // needed to give the correct error for usage of multiple active portals.
 type PortalPausablity int64
 
 const (
 	// PortalPausabilityDisabled is the default status of a portal when
-	// the session variable multiple_active_portals_enabled is false.
+	// the session variable multiple_active_portals_enabled or the cluster
+	// setting sql.pgwire.multiple_active_portals.enabled is false.
 	PortalPausabilityDisabled PortalPausablity = iota
 	// PausablePortal is set when the session variable multiple_active_portals_enabled
 	// is set to true and the underlying statement is a read-only SELECT query
@@ -309,7 +331,8 @@ func (ex *connExecutor) makePreparedPortal(
 		OutFormats: outFormats,
 	}
 
-	if ex.sessionData().MultipleActivePortalsEnabled {
+	if ex.sessionData().MultipleActivePortalsEnabled &&
+		multipleActivePortalsEnabled.Get(&ex.server.cfg.Settings.SV) {
 		// Do not even try running EXPLAIN ANALYZE statements via the pausable
 		// portal path since it doesn't make much sense to do so - the result
 		// rows can only be produced _after_ the query execution completes, so

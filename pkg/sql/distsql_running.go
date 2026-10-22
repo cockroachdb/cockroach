@@ -1711,12 +1711,15 @@ func (r *DistSQLReceiver) PushBatch(
 var (
 	// ErrLimitedResultNotSupported is an error produced by pgwire
 	// indicating the user attempted to have multiple active portals but
-	// either without setting session variable multiple_active_portals_enabled to
-	// true or the underlying query does not satisfy the restriction.
+	// either the session variable multiple_active_portals_enabled or the
+	// cluster setting sql.pgwire.multiple_active_portals.enabled is false.
 	ErrLimitedResultNotSupported = unimplemented.NewWithIssue(
 		40195,
-		"multiple active portals is in preview, "+
-			"please set session variable multiple_active_portals_enabled to true to enable them",
+		"multiple active portals is a preview feature and should be used with caution "+
+			"in production; consider changing the client to fully consume or close each "+
+			"portal before using another one (the feature can be enabled via the session "+
+			"variable multiple_active_portals_enabled, which also requires the cluster "+
+			"setting "+multipleActivePortalsClusterSettingName+" to be true)",
 	)
 	// ErrStmtNotSupportedForPausablePortal is returned when the user have set
 	// session variable multiple_active_portals_enabled to true but set an unsupported
