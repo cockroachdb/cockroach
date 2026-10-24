@@ -7,10 +7,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -200,42 +198,6 @@ func logCommand(cmd string, args ...string) {
 	fullArgs = append(fullArgs, cmd)
 	fullArgs = append(fullArgs, args...)
 	log.Printf("$ %s", shellescape.QuoteCommand(fullArgs))
-}
-
-func sendBepDataToBeaverHubIfNeeded(bepFilepath string) error {
-	// Check if a BEP file exists.
-	if _, err := os.Stat(bepFilepath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	file, err := os.Open(bepFilepath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	httpClient := &http.Client{}
-
-	// TODO(dt): Ideally this would be <100ms since it is blocking the process
-	// from exiting and returning to the user to the their prompt, and any delay
-	// longer than that is noticeable. However empirical testing suggests we need
-	// ~300ms to upload successfully. Ideally we would move the invocation of this
-	// function to its own subcommand, and then post-build we would just exec that
-	// command forked in a new process, but not wait for it before exiting.
-	const timeout = 400 * time.Millisecond
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	req, _ := http.NewRequestWithContext(ctx, "POST", beaverHubServerEndpoint, file)
-	req.Header.Add("Run-Env", "dev")
-	req.Header.Add("Content-Type", "application/octet-stream")
-	if _, err := httpClient.Do(req); err != nil {
-		return err
-	}
-	_ = os.Remove(bepFilepath)
-	return nil
 }
 
 // This function retrieves the merge-base hash between the current branch and master
