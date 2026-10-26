@@ -211,3 +211,222 @@ ReadyForQuery
 {"Type":"DataRow","Values":[{"text":"f"}]}
 {"Type":"CommandComplete","CommandTag":"SELECT 1"}
 {"Type":"ReadyForQuery","TxStatus":"I"}
+
+# Regression tests for cockroachlabs/cockroach#15109: when Bind rebuilds a
+# prepared statement to check its result type, it must not build the stale AST
+# or use the stale type hints. Otherwise, the stale 'a' gets interned into the
+# current version's 'a' from the synthesized enum check constraint, while the
+# dropped 'c' stays at the old version, and sorting the IN list compares two
+# versions of the enum. With a fresh parse, the dropped value results in a user
+# error, as it does in Postgres when a prepared statement referencing a renamed
+# enum value is re-analyzed.
+send
+Query {"String": "CREATE TYPE te15109 AS ENUM ('a', 'b', 'c')"}
+Query {"String": "CREATE TABLE t15109 (k INT PRIMARY KEY, e te15109)"}
+Query {"String": "INSERT INTO t15109 VALUES (1, 'a'), (2, 'b')"}
+----
+
+until ignore=NoticeResponse
+ReadyForQuery
+ReadyForQuery
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"CREATE TYPE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"CREATE TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"INSERT 0 2"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Parse {"Name": "s15109", "Query": "SELECT k FROM t15109 WHERE e IN ('c', 'a')"}
+Bind {"DestinationPortal": "p15109_1", "PreparedStatement": "s15109"}
+Execute {"Portal": "p15109_1"}
+Sync
+----
+
+until crdb_only
+ReadyForQuery
+----
+{"Type":"ParseComplete"}
+{"Type":"BindComplete"}
+{"Type":"DataRow","Values":[{"text":"1"}]}
+{"Type":"CommandComplete","CommandTag":"SELECT 1"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+# A statement whose enum literals are all still members of the enum after the
+# DROP VALUE below must keep working, including its enum result column.
+send crdb_only
+Parse {"Name": "s15109_ok", "Query": "SELECT k, e FROM t15109 WHERE e IN ('b', 'a') ORDER BY k"}
+Sync
+----
+
+until crdb_only
+ReadyForQuery
+----
+{"Type":"ParseComplete"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Query {"String": "ALTER TYPE te15109 DROP VALUE 'c'"}
+----
+
+until crdb_only ignore=NoticeResponse
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"ALTER TYPE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Bind {"DestinationPortal": "p15109_2", "PreparedStatement": "s15109"}
+Execute {"Portal": "p15109_2"}
+Sync
+----
+
+until crdb_only keepErrMessage
+ErrorResponse
+ReadyForQuery
+----
+{"Type":"ErrorResponse","Code":"22023","Message":"unsupported comparison operator: e IN ('c', 'a'): invalid input value for enum te15109: \"c\"","Detail":"statement name \"s15109\"\n--\nportal name \"p15109_2\"\n--\nstatement summary \"SELECT k FROM t15109\""}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Bind {"DestinationPortal": "p15109_ok", "PreparedStatement": "s15109_ok"}
+Execute {"Portal": "p15109_ok"}
+Sync
+----
+
+until crdb_only
+ReadyForQuery
+----
+{"Type":"BindComplete"}
+{"Type":"DataRow","Values":[{"text":"1"},{"text":"a"}]}
+{"Type":"DataRow","Values":[{"text":"2"},{"text":"b"}]}
+{"Type":"CommandComplete","CommandTag":"SELECT 2"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+# Same as above, but the enum literals get their type from a placeholder
+# declared with the enum's OID at Parse time, so the type hints must be
+# refreshed too.
+send crdb_only
+Query {"String": "CREATE TYPE te15109_oid AS ENUM ('a', 'b', 'c')"}
+Query {"String": "CREATE TABLE t15109_oid (k INT PRIMARY KEY, e te15109_oid)"}
+Query {"String": "INSERT INTO t15109_oid VALUES (1, 'a')"}
+----
+
+until crdb_only ignore=NoticeResponse
+ReadyForQuery
+ReadyForQuery
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"CREATE TYPE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"CREATE TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"INSERT 0 1"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+let $te15109_oid crdb_only
+Query {"String": "SELECT 'te15109_oid'::REGTYPE::OID::INT8"}
+----
+
+send crdb_only
+Parse {"Name": "s15109_oid", "Query": "SELECT k FROM t15109_oid WHERE $1 IN ('c', 'a')", "ParameterOIDs": [$te15109_oid]}
+Sync
+----
+
+until crdb_only
+ReadyForQuery
+----
+{"Type":"ParseComplete"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Query {"String": "ALTER TYPE te15109_oid DROP VALUE 'c'"}
+----
+
+until crdb_only ignore=NoticeResponse
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"ALTER TYPE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Bind {"DestinationPortal": "p15109_oid", "PreparedStatement": "s15109_oid", "ParameterFormatCodes": [0], "Parameters": [{"text":"a"}]}
+Execute {"Portal": "p15109_oid"}
+Sync
+----
+
+until crdb_only keepErrMessage
+ErrorResponse
+ReadyForQuery
+----
+{"Type":"ErrorResponse","Code":"22023","Message":"unsupported comparison operator: $1 IN ('c', 'a'): invalid input value for enum te15109_oid: \"c\"","Detail":"statement name \"s15109_oid\"\n--\nportal name \"p15109_oid\"\n--\nstatement summary \"SELECT k FROM t15109_oid\""}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+# If the result type of a prepared statement referencing a changed enum also
+# changed, every Bind must fail before BindComplete. The failed check must not
+# leave the prepared statement refreshed, or the next Bind would find nothing
+# stale and skip the check.
+send crdb_only
+Query {"String": "CREATE TYPE te15109_rt AS ENUM ('a', 'b')"}
+Query {"String": "CREATE TABLE t15109_rt (k INT PRIMARY KEY, e te15109_rt)"}
+Query {"String": "INSERT INTO t15109_rt VALUES (1, 'a')"}
+----
+
+until crdb_only ignore=NoticeResponse
+ReadyForQuery
+ReadyForQuery
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"CREATE TYPE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"CREATE TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"INSERT 0 1"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Parse {"Name": "s15109_rt", "Query": "SELECT * FROM t15109_rt WHERE e IN ('a', 'b')"}
+Sync
+----
+
+until crdb_only
+ReadyForQuery
+----
+{"Type":"ParseComplete"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Query {"String": "ALTER TYPE te15109_rt ADD VALUE 'c'"}
+Query {"String": "ALTER TABLE t15109_rt ADD COLUMN x INT"}
+----
+
+until crdb_only ignore=NoticeResponse
+ReadyForQuery
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"ALTER TYPE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"ALTER TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send crdb_only
+Bind {"DestinationPortal": "p15109_rt1", "PreparedStatement": "s15109_rt"}
+Execute {"Portal": "p15109_rt1"}
+Sync
+Bind {"DestinationPortal": "p15109_rt2", "PreparedStatement": "s15109_rt"}
+Execute {"Portal": "p15109_rt2"}
+Sync
+----
+
+until crdb_only keepErrMessage
+ErrorResponse
+ReadyForQuery
+ErrorResponse
+ReadyForQuery
+----
+{"Type":"ErrorResponse","Code":"0A000","Message":"cached plan must not change result type","Detail":"statement name \"s15109_rt\"\n--\nportal name \"p15109_rt1\"\n--\nstatement summary \"SELECT * FROM t15109_rt\""}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"ErrorResponse","Code":"0A000","Message":"cached plan must not change result type","Detail":"statement name \"s15109_rt\"\n--\nportal name \"p15109_rt2\"\n--\nstatement summary \"SELECT * FROM t15109_rt\""}
+{"Type":"ReadyForQuery","TxStatus":"I"}

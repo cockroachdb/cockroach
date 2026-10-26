@@ -94,6 +94,66 @@ ReadyForQuery
 ----
 {"Type":"ReadyForQuery","TxStatus":"I"}
 
+# A schema change that doesn't affect the result type of a prepared statement
+# must not fail the result-type validation.
+send
+Query {"String": "DROP TABLE IF EXISTS add_cols"}
+Query {"String": "CREATE TABLE add_cols (id INT PRIMARY KEY, f1 TEXT)"}
+Query {"String": "INSERT INTO add_cols VALUES (1, 'hello')"}
+----
+
+until ignore=NoticeResponse
+ReadyForQuery
+ReadyForQuery
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"DROP TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"CREATE TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+{"Type":"CommandComplete","CommandTag":"INSERT 0 1"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send
+Parse {"Name": "s_add", "Query": "SELECT id, f1 FROM add_cols WHERE id = $1", "ParameterOIDs": [23]}
+Bind {"DestinationPortal": "p_add", "PreparedStatement": "s_add", "ParameterFormatCodes": [0], "Parameters": [{"text":"1"}]}
+Execute {"Portal": "p_add"}
+Sync
+----
+
+until
+ReadyForQuery
+----
+{"Type":"ParseComplete"}
+{"Type":"BindComplete"}
+{"Type":"DataRow","Values":[{"text":"1"},{"text":"hello"}]}
+{"Type":"CommandComplete","CommandTag":"SELECT 1"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send
+Query {"String": "ALTER TABLE add_cols ADD COLUMN x INT"}
+----
+
+until ignore=NoticeResponse
+ReadyForQuery
+----
+{"Type":"CommandComplete","CommandTag":"ALTER TABLE"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
+send
+Bind {"DestinationPortal": "p_add", "PreparedStatement": "s_add", "ParameterFormatCodes": [0], "Parameters": [{"text":"1"}]}
+Execute {"Portal": "p_add"}
+Sync
+----
+
+until
+ReadyForQuery
+----
+{"Type":"BindComplete"}
+{"Type":"DataRow","Values":[{"text":"1"},{"text":"hello"}]}
+{"Type":"CommandComplete","CommandTag":"SELECT 1"}
+{"Type":"ReadyForQuery","TxStatus":"I"}
+
 # EXPLAIN and EXPLAIN ANALYZE are exempt from the result-type validation above.
 send
 Query {"String": "DROP TABLE IF EXISTS t172030"}

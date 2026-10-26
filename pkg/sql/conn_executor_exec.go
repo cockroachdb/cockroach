@@ -359,21 +359,46 @@ func (ex *connExecutor) checkUDTStaleness(
 	usePlanned := opt.UsePlannedUDTVersionsForStalenessChecks.Get(&ex.server.cfg.Settings.SV)
 	staleEnumNames = make([]string, 0)
 	for i, udt := range udts {
-		toCheck, err := ex.planner.ResolveTypeByOID(ctx, udt.Type.Oid())
+		current, udtStale, err := ex.udtIsStale(ctx, udt, usePlanned)
 		if err != nil {
 			return stale, nil, err
 		}
-		version := udt.Version
-		if !usePlanned {
-			version = udt.Type.TypeMeta.Version
-		}
-		if version != toCheck.TypeMeta.Version {
+		if udtStale {
 			stale = true
-			udts[i] = prep.UDT{Type: toCheck, Version: toCheck.TypeMeta.Version}
+			udts[i] = prep.UDT{Type: current, Version: current.TypeMeta.Version}
 			staleEnumNames = append(staleEnumNames, udt.Type.Name())
 		}
 	}
 	return stale, staleEnumNames, nil
+}
+
+// udtsAreStale returns whether any of the UDTs changed version. Unlike
+// checkUDTStaleness, it doesn't modify the slice.
+func (ex *connExecutor) udtsAreStale(ctx context.Context, udts []prep.UDT) (bool, error) {
+	usePlanned := opt.UsePlannedUDTVersionsForStalenessChecks.Get(&ex.server.cfg.Settings.SV)
+	for _, udt := range udts {
+		if _, stale, err := ex.udtIsStale(ctx, udt, usePlanned); err != nil || stale {
+			return stale, err
+		}
+	}
+	return false, nil
+}
+
+// udtIsStale returns the UDT's type resolved at its current version, and
+// whether that version differs from the one the UDT was planned against (or
+// from the version of its type, if usePlanned is false).
+func (ex *connExecutor) udtIsStale(
+	ctx context.Context, udt prep.UDT, usePlanned bool,
+) (current *types.T, stale bool, _ error) {
+	current, err := ex.planner.ResolveTypeByOID(ctx, udt.Type.Oid())
+	if err != nil {
+		return nil, false, err
+	}
+	version := udt.Version
+	if !usePlanned {
+		version = udt.Type.TypeMeta.Version
+	}
+	return current, version != current.TypeMeta.Version, nil
 }
 
 // refreshUDTVersions updates the slice in-place with every UDT resolved at its
@@ -426,13 +451,8 @@ func (ex *connExecutor) maybeReparsePrepStmt(
 		return err
 	}
 	log.Eventf(ctx, "reparsing prepared statement %q for the user defined types are stale: %s", name, staleEnumNames)
-	newStmt, err := parser.ParseOne(prep.SQL)
+	newStmt, err := ex.reparsePrepStmtSQL(prep.SQL)
 	if err != nil {
-		if buildutil.CrdbTestBuild {
-			// We should always be able to reparse the original SQL of the
-			// prepared statement.
-			return errors.WithAssertionFailure(err)
-		}
 		return err
 	}
 	prep.Statement = newStmt
@@ -445,6 +465,19 @@ func (ex *connExecutor) maybeReparsePrepStmt(
 	prep.Costs.Reset()
 	prep.HintsGeneration = 0
 	return nil
+}
+
+// reparsePrepStmtSQL parses the original SQL of a prepared statement again.
+func (ex *connExecutor) reparsePrepStmtSQL(
+	sql string,
+) (statements.Statement[tree.Statement], error) {
+	stmt, err := parser.ParseOne(sql)
+	if err != nil && buildutil.CrdbTestBuild {
+		// We should always be able to reparse the original SQL of the prepared
+		// statement.
+		return stmt, errors.WithAssertionFailure(err)
+	}
+	return stmt, err
 }
 
 // execStmtInOpenState executes one statement in the context of the session's

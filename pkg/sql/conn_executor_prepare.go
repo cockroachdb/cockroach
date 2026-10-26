@@ -644,9 +644,37 @@ func (ex *connExecutor) execBind(
 				// Phase 2: The schema has changed. Rebuild the expression to get
 				// the current result columns, then compare against the prepared
 				// statement's columns.
-				p.semaCtx.Placeholders.Init(len(ps.TypeHints), ps.TypeHints)
+				//
+				// If any user-defined types referenced by the prepared statement
+				// changed version, its AST and type hints reference stale versions
+				// of those types: type-checking freezes enum literals into the AST
+				// as versioned tree.DEnum datums, and the type hints are only
+				// refreshed by maybeReparsePrepStmt below. Building them could then
+				// mix enum values of different versions. Instead, we build what
+				// Execute will plan after maybeReparsePrepStmt, which is a fresh
+				// parse of the statement with refreshed copies of the type hints.
+				// The prepared statement itself is left unchanged until it's
+				// re-parsed below, so if this check fails, it fails again on the
+				// next Bind.
+				ast, typeHints := ps.AST, ps.TypeHints
+				udtsStale, err := ex.udtsAreStale(ctx, ps.UDTs)
+				if err != nil {
+					return retErr(err)
+				}
+				if udtsStale {
+					typeHints = slices.Clone(ps.TypeHints)
+					if err := ex.refreshUDTVersions(ctx, typeHints); err != nil {
+						return retErr(err)
+					}
+					stmt, err := ex.reparsePrepStmtSQL(ps.SQL)
+					if err != nil {
+						return retErr(err)
+					}
+					ast = stmt.AST
+				}
+				p.semaCtx.Placeholders.Init(len(typeHints), typeHints)
 				f := opc.optimizer.Factory()
-				bld := optbuilder.New(ctx, &p.semaCtx, p.EvalContext(), opc.catalog, f, ps.AST)
+				bld := optbuilder.New(ctx, &p.semaCtx, p.EvalContext(), opc.catalog, f, ast)
 				bld.KeepPlaceholders = true
 				if err := bld.Build(); err != nil {
 					return retErr(err)
