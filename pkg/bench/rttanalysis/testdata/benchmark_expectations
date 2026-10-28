@@ -61,6 +61,8 @@ exp,benchmark
 8,Grant/grant_all_on_3_tables
 15,GrantRole/grant_1_role
 19,GrantRole/grant_2_roles
+0,IndexRecommendation/explain_with_index_recommendation
+0,IndexRecommendation/explain_with_index_recommendation_in_schema_with_udf
 12-15,Jobs/cancel_job
 3,Jobs/crdb_internal.system_jobs
 3-5,Jobs/jobs_page_default

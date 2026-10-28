@@ -528,15 +528,35 @@ func (oc *optCatalog) UserHasGlobalPrivilegeOrRoleOption(
 	return oc.planner.UserHasGlobalPrivilegeOrRoleOption(ctx, privilege, user)
 }
 
-// FullyQualifiedName is part of the cat.Catalog interface.
+// FullyQualifiedName is part of the cat.Catalog interface. The database and
+// schema descriptors are resolved through the descriptor lease cache (unless
+// the planner is configured to skip it), so this call does not usually perform
+// any KV reads.
+//
+// Note that the fully qualified name of a data source object can change
+// without the object itself changing (e.g. when a database is renamed).
 func (oc *optCatalog) FullyQualifiedName(
 	ctx context.Context, ds cat.DataSource,
 ) (cat.DataSourceName, error) {
-	return oc.fullyQualifiedNameWithTxn(ctx, ds, oc.planner.Txn())
+	return oc.fullyQualifiedName(ctx, ds, oc.planner.LookupDatabaseByID, oc.planner.LookupSchemaByID)
 }
 
+// fullyQualifiedNameWithTxn is like FullyQualifiedName, but reads the database
+// and schema descriptors in the given transaction without using leased
+// descriptors. It is used when the planner's transaction is no longer
+// available, and it may perform KV reads.
 func (oc *optCatalog) fullyQualifiedNameWithTxn(
 	ctx context.Context, ds cat.DataSource, txn *kv.Txn,
+) (cat.DataSourceName, error) {
+	g := oc.planner.Descriptors().ByIDWithoutLeased(txn).WithoutNonPublic().Get()
+	return oc.fullyQualifiedName(ctx, ds, g.Database, g.Schema)
+}
+
+func (oc *optCatalog) fullyQualifiedName(
+	ctx context.Context,
+	ds cat.DataSource,
+	lookupDatabase func(context.Context, descpb.ID) (catalog.DatabaseDescriptor, error),
+	lookupSchema func(context.Context, descpb.ID) (catalog.SchemaDescriptor, error),
 ) (cat.DataSourceName, error) {
 	if vt, ok := ds.(*optVirtualTable); ok {
 		// Virtual tables require special handling, because they can have multiple
@@ -550,7 +570,7 @@ func (oc *optCatalog) fullyQualifiedNameWithTxn(
 	}
 
 	dbID := desc.GetParentID()
-	dbDesc, err := oc.planner.Descriptors().ByIDWithoutLeased(txn).WithoutNonPublic().Get().Database(ctx, dbID)
+	dbDesc, err := lookupDatabase(ctx, dbID)
 	if err != nil {
 		return cat.DataSourceName{}, err
 	}
@@ -560,7 +580,7 @@ func (oc *optCatalog) fullyQualifiedNameWithTxn(
 	if scID == keys.PublicSchemaID {
 		scName = catconstants.PublicSchemaName
 	} else {
-		scDesc, err := oc.planner.Descriptors().ByIDWithoutLeased(txn).WithoutNonPublic().Get().Schema(ctx, scID)
+		scDesc, err := lookupSchema(ctx, scID)
 		if err != nil {
 			return cat.DataSourceName{}, err
 		}
