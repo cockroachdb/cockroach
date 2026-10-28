@@ -45,6 +45,7 @@ go_test(
         "generate_objects_bench_test.go",
         "grant_revoke_bench_test.go",
         "grant_revoke_role_bench_test.go",
+        "index_recommendation_bench_test.go",
         "jobs_test.go",
         "multi_region_bench_test.go",
         "orm_queries_bench_test.go",
