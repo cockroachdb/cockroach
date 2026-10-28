@@ -2573,3 +2573,86 @@ vectorized: true
           table: t_float@t_float_pkey
           spans: /1/0 /2/0 /3/0 /4/0 /5/0 /6/0 /7/0 /8/0 /9/0 /10/0 /11/0 /12/0 /13/0 /14/0 /15/0 /16/0 /17/0 /18/0 /19/0 /20/0 … (20 more)
           parallel
+
+# Index recommendations use the names of database and schema renames that are
+# not yet committed in the current transaction.
+statement ok
+CREATE DATABASE idxrec_db;
+CREATE SCHEMA idxrec_db.sc;
+CREATE TABLE idxrec_db.sc.t (k INT PRIMARY KEY, v INT);
+
+# Renames that are rolled back do not change the names that later index
+# recommendations use.
+statement ok
+BEGIN;
+SET LOCAL autocommit_before_ddl = off;
+ALTER DATABASE idxrec_db RENAME TO idxrec_db2;
+ALTER SCHEMA idxrec_db2.sc RENAME TO sc2;
+
+statement ok
+ROLLBACK
+
+query T
+EXPLAIN SELECT * FROM idxrec_db.sc.t WHERE v = 1
+----
+distribution: local
+vectorized: true
+·
+• filter
+│ filter: v = 1
+│
+└── • scan
+      missing stats
+      table: t@t_pkey
+      spans: FULL SCAN
+·
+index recommendations: 1
+1. type: index creation
+   SQL command: CREATE INDEX ON idxrec_db.sc.t (v);
+
+statement ok
+BEGIN;
+SET LOCAL autocommit_before_ddl = off;
+ALTER DATABASE idxrec_db RENAME TO idxrec_db2;
+ALTER SCHEMA idxrec_db2.sc RENAME TO sc2;
+
+query T
+EXPLAIN SELECT * FROM idxrec_db2.sc2.t WHERE v = 1
+----
+distribution: local
+vectorized: true
+·
+• filter
+│ filter: v = 1
+│
+└── • scan
+      missing stats
+      table: t@t_pkey
+      spans: FULL SCAN
+·
+index recommendations: 1
+1. type: index creation
+   SQL command: CREATE INDEX ON idxrec_db2.sc2.t (v);
+
+statement ok
+COMMIT
+
+# After the renames commit, index recommendations outside a transaction use
+# the new names.
+query T
+EXPLAIN SELECT * FROM idxrec_db2.sc2.t WHERE v = 1
+----
+distribution: local
+vectorized: true
+·
+• filter
+│ filter: v = 1
+│
+└── • scan
+      missing stats
+      table: t@t_pkey
+      spans: FULL SCAN
+·
+index recommendations: 1
+1. type: index creation
+   SQL command: CREATE INDEX ON idxrec_db2.sc2.t (v);
