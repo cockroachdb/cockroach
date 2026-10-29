@@ -364,7 +364,7 @@ EOF"
           --local-ssd=true \
           --username drt \
           --lifetime="8760h" \
-          --gce-image "ubuntu-2204-jammy-v20240319"
+          --gce-image "ubuntu-2204-jammy-v20261021"
         # setup dns
         $0 dns drt-chaos create
         ;;
@@ -457,7 +457,7 @@ EOF"
           --os-volume-size 100 \
           --username workload \
           --lifetime 8760h \
-          --gce-image "ubuntu-2204-jammy-v20240319"
+          --gce-image "ubuntu-2204-jammy-v20261021"
         # setup dns
         $0 dns workload-ua create || $0 dns workload-ua
 

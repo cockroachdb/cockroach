@@ -51,7 +51,7 @@ targets:
           os-volume-size: 100
           username: drt
           lifetime: 8760h
-          gce-image: "ubuntu-2204-jammy-v20250112"
+          gce-image: "ubuntu-2204-jammy-v20261021"
       - command: sync
         skip_notification: true
         flags:
@@ -108,7 +108,7 @@ targets:
           os-volume-size: 100
           username: workload
           lifetime: 8760h
-          gce-image: "ubuntu-2204-jammy-v20250112"
+          gce-image: "ubuntu-2204-jammy-v20261021"
         on_rollback:
           - command: destroy
             args:

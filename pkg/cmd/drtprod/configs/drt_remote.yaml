@@ -21,7 +21,7 @@ targets:
           gce-machine-type: n2-standard-2
           username: drt
           lifetime: 8760h
-          gce-image: "ubuntu-2204-jammy-v20240319"
+          gce-image: "ubuntu-2204-jammy-v20261021"
       - command: sync
         flags:
           clouds: gce

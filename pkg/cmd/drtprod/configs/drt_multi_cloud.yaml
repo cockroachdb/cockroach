@@ -29,7 +29,7 @@ targets:
           gce-pd-volume-size: 375
           gce-pd-volume-type: pd-ssd
           gce-pd-volume-count: 4
-          gce-image: "ubuntu-2204-jammy-v20240319"
+          gce-image: "ubuntu-2204-jammy-v20261021"
           # aws flags
           aws-machine-type: m6i.2xlarge
           aws-enable-multiple-stores: true

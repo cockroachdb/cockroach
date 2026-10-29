@@ -29,7 +29,7 @@ targets:
           gce-local-ssd-count: 4
           username: drt
           lifetime: 8760h
-          gce-image: "ubuntu-2204-jammy-v20240319"
+          gce-image: "ubuntu-2204-jammy-v20261021"
         on_rollback:
           - command: destroy
             args:
