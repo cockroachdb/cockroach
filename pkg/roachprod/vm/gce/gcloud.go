@@ -46,10 +46,10 @@ const (
 	DefaultMachineType          = "n2-standard-4"
 	DefaultARM64MachineType     = "c4a-standard-4"
 	DefaultARM64LSSDMachineType = "c4a-standard-4-lssd"
-	DefaultImage                = "ubuntu-2204-jammy-v20260414"
-	ARM64Image                  = "ubuntu-2204-jammy-arm64-v20260414"
+	DefaultImage                = "ubuntu-2204-jammy-v20261021"
+	ARM64Image                  = "ubuntu-2204-jammy-arm64-v20261021"
 	// TODO(DarrylWong): Upgrade FIPS to Ubuntu 22 when it is available.
-	FIPSImage           = "ubuntu-pro-fips-2004-focal-v20230811"
+	FIPSImage           = "ubuntu-pro-fips-2004-focal-v20261022"
 	defaultImageProject = "ubuntu-os-cloud"
 	FIPSImageProject    = "ubuntu-os-pro-cloud"
 
