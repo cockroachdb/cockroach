@@ -624,17 +624,25 @@ func TestConnectorGossipSubscriptionBreaksOnError(t *testing.T) {
 	s, err := rpc.NewServer(ctx, rpcContext)
 	require.NoError(t, err)
 
+	// Only the first subscription fails. Like a KV node without the
+	// slow-consumption fix, it keeps the stream open after the error event, so
+	// the stream goes away only if the client cancels it.
 	var gossipSubCalls atomic.Int32
+	var firstStreamCanceled atomic.Bool
 	gossipSubFn := func(req *kvpb.GossipSubscriptionRequest, stream kvpb.Internal_GossipSubscriptionServer) error {
-		gossipSubCalls.Add(1)
-		if err := stream.Send(gossipEventForClusterID(rpcContext.StorageClusterID.Get())); err != nil {
-			return err
-		}
-		errEvent := &kvpb.GossipSubscriptionEvent{
-			Error: kvpb.NewErrorf("subscription terminated due to slow consumption"),
-		}
-		if err := stream.Send(errEvent); err != nil {
-			return err
+		if gossipSubCalls.Add(1) == 1 {
+			if err := stream.Send(gossipEventForClusterID(rpcContext.StorageClusterID.Get())); err != nil {
+				return err
+			}
+			errEvent := &kvpb.GossipSubscriptionEvent{
+				Error: kvpb.NewErrorf("subscription terminated due to slow consumption"),
+			}
+			if err := stream.Send(errEvent); err != nil {
+				return err
+			}
+			<-stream.Context().Done()
+			firstStreamCanceled.Store(true)
+			return stream.Context().Err()
 		}
 		<-stream.Context().Done()
 		return stream.Context().Err()
@@ -667,6 +675,9 @@ func TestConnectorGossipSubscriptionBreaksOnError(t *testing.T) {
 	testutils.SucceedsSoon(t, func() error {
 		if gossipSubCalls.Load() < 2 {
 			return fmt.Errorf("waiting for reconnection after error event")
+		}
+		if !firstStreamCanceled.Load() {
+			return fmt.Errorf("waiting for the abandoned stream to be canceled")
 		}
 		return nil
 	})

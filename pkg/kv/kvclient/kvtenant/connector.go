@@ -379,10 +379,15 @@ func (c *connector) runGossipSubscription(ctx context.Context, startupCh chan st
 		if err != nil {
 			continue
 		}
-		stream, err := client.GossipSubscription(ctx, &kvpb.GossipSubscriptionRequest{
+		// Cancel the stream once we stop reading it, e.g. after an error event.
+		// An abandoned gRPC stream keeps a goroutine alive until its context is
+		// canceled.
+		streamCtx, cancel := context.WithCancel(ctx)
+		stream, err := client.GossipSubscription(streamCtx, &kvpb.GossipSubscriptionRequest{
 			Patterns: gossipSubsPatterns,
 		})
 		if err != nil {
+			cancel()
 			log.Dev.Warningf(ctx, "error issuing GossipSubscription RPC: %v", err)
 			c.tryForgetClient(ctx, client)
 			continue
@@ -416,6 +421,7 @@ func (c *connector) runGossipSubscription(ctx context.Context, startupCh chan st
 				startupCh = nil
 			}
 		}
+		cancel()
 	}
 }
 
