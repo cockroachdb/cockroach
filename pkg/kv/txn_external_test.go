@@ -354,6 +354,14 @@ func testTxnNegotiateAndSendDoesNotBlock(t *testing.T, multiRange, strict, route
 		base.TestClusterArgs{
 			ReplicationMode: base.ReplicationManual,
 			ServerArgs: base.TestServerArgs{
+				// Keep n1's lease valid for the whole test. The readers below expect
+				// LEASEHOLDER-routed reads to be served under n1's lease, but a slow
+				// machine could stall for a few seconds. If n1's lease expires in the
+				// meantime, n1 serves the read as a follower read instead.
+				RaftConfig: base.RaftConfig{
+					RangeLeaseDuration:           time.Hour,
+					StoreLivenessSupportDuration: time.Hour,
+				},
 				Knobs: base.TestingKnobs{
 					// This test is setting specific routing policies and
 					// looking at the traces to determine what nodes were
@@ -373,6 +381,7 @@ func testTxnNegotiateAndSendDoesNotBlock(t *testing.T, multiRange, strict, route
 	tc.AddNonVotersOrFatal(t, scratchKey, tc.Target(2))
 	lh, err := tc.FindRangeLeaseHolder(scratchRange, nil)
 	require.NoError(t, err)
+	require.Equal(t, tc.Target(0), lh)
 
 	// Drop the closed timestamp interval far enough so that we can create
 	// situations where an active intent is at a lower timestamp than the
