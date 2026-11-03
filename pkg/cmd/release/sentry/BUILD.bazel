@@ -24,6 +24,9 @@ go_binary(
 
 go_test(
     name = "sentry_test",
-    srcs = ["lock_test.go"],
+    srcs = [
+        "lock_test.go",
+        "main_test.go",
+    ],
     embed = [":sentry_lib"],
 )

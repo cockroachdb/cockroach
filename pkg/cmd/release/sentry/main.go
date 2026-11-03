@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -25,82 +26,161 @@ import (
 	"github.com/cockroachdb/errors"
 )
 
-type SentryIssue struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	FirstSeen string `json:"firstSeen"`
-	LastSeen  string `json:"lastSeen"`
+const (
+	sentryAPIURL  = "https://sentry.io/api/0"
+	sentryOrg     = "cockroach-labs"
+	sentryProject = "164528"
+
+	// sentryIngestTimeout bounds how long we wait for Sentry to ingest the
+	// panic's event. Ingestion usually takes seconds but can lag by minutes when
+	// Sentry is backed up.
+	sentryIngestTimeout  = 3 * time.Minute
+	sentryPollInterval   = 15 * time.Second
+	sentryRequestTimeout = 30 * time.Second
+
+	// panicCommandTimeout bounds the demo panic, which runs while holding the
+	// sentry-panic lock.
+	panicCommandTimeout = time.Minute
+
+	// maxErrorBody caps how much of an error response we log.
+	maxErrorBody = 1 << 10
+)
+
+var sentryHTTPClient = &http.Client{Timeout: sentryRequestTimeout}
+
+// eventIDRe matches the line the crash reporter logs once it has handed the
+// panic to the Sentry client, e.g.
+// "Queued as error ebaab435395c43869ee63c2f2e168111".
+var eventIDRe = regexp.MustCompile(`Queued as error ([0-9a-f]{32})`)
+
+// eventIDFromPanicOutput checks that the demo panic was reported to Sentry and
+// returns the event ID the crash reporter logged for it.
+func eventIDFromPanicOutput(out string) (string, error) {
+	// The crash reporter shouts "a panic has occurred!" (and "a SQL panic has
+	// occurred...") to stderr precisely so it is always visible. If that marker
+	// is absent the SQL errored before reaching force_panic (e.g. a missing
+	// privilege), so no event was emitted.
+	if !strings.Contains(out, "panic has occurred") {
+		return "", errors.Newf("panic command did not trigger a panic (output: %q)", out)
+	}
+	// The event ID is logged before the report is flushed, and this is shouted
+	// if the flush times out, in which case the event likely never reached
+	// Sentry.
+	if strings.Contains(out, "Timeout trying to submit crash report") {
+		return "", errors.Newf("crash reporter could not send the panic to Sentry (output: %q)", out)
+	}
+	m := eventIDRe.FindStringSubmatch(out)
+	if m == nil {
+		return "", errors.Newf("crash reporter did not log a Sentry event ID (output: %q)", out)
+	}
+	return m[1], nil
 }
 
-const baseURL = "https://sentry.io/api/0/organizations/cockroach-labs/issues/"
-
-var queryParams = map[string]string{
-	"project":     "164528",
-	"query":       "panic cmd:demo",
-	"statsPeriod": "1d",
+// waitForSentryIssue polls Sentry until it has ingested the event and returns
+// the ID of the issue the event was grouped into.
+func waitForSentryIssue(
+	ctx context.Context, baseURL, token, eventID string, timeout, interval time.Duration,
+) (string, error) {
+	reqURL := fmt.Sprintf("%s/projects/%s/%s/events/%s/", baseURL, sentryOrg, sentryProject, eventID)
+	log.Printf("Waiting up to %s for Sentry to ingest event %s", timeout, eventID)
+	deadline := timeutil.Now().Add(timeout)
+	for {
+		select {
+		case <-time.After(interval):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		groupID, retry, err := fetchEventGroupID(ctx, reqURL, token)
+		if err == nil {
+			return groupID, nil
+		}
+		if !retry {
+			return "", errors.Wrapf(err, "looking up Sentry event %s", eventID)
+		}
+		if timeutil.Now().After(deadline) {
+			return "", errors.Wrapf(err, "Sentry event %s still unavailable after %s; if it arrives "+
+				"later, delete its issue in Sentry, or later runs will refuse to reuse it",
+				eventID, timeout)
+		}
+		log.Printf("Sentry event %s not available yet (will retry): %v", eventID, err)
+	}
 }
 
-func findSentryIssues(token string) ([]SentryIssue, error) {
-	log.Println("Waiting 1 minute before querying Sentry...")
-	time.Sleep(1 * time.Minute)
-
-	q := url.Values{}
-	for k, v := range queryParams {
-		q.Add(k, v)
+// fetchEventGroupID fetches an event and returns its issue ID. retry reports
+// whether the error may go away on its own: the event isn't ingested yet (404)
+// or Sentry is rate limiting us or having trouble (429, 5xx, network errors).
+func fetchEventGroupID(
+	ctx context.Context, reqURL, token string,
+) (groupID string, retry bool, _ error) {
+	var event struct {
+		GroupID string `json:"groupID"`
 	}
-
-	reqURL := fmt.Sprintf("%s?%s", baseURL, q.Encode())
-	req, err := http.NewRequest("GET", reqURL, nil)
+	status, err := sentryRequest(ctx, "GET", reqURL, token, http.StatusOK, &event)
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		retry = status == 0 || status == http.StatusNotFound ||
+			status == http.StatusTooManyRequests || status >= 500
+		return "", retry, err
 	}
-
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
-	client := &http.Client{Timeout: 30 * time.Second}
-
-	log.Printf("Querying Sentry API: %s", reqURL)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
+	if event.GroupID == "" {
+		return "", false, errors.New("event has no issue")
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
-	}
-
-	var sentryResp []SentryIssue
-	if err := json.NewDecoder(resp.Body).Decode(&sentryResp); err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err)
-	}
-
-	return sentryResp, nil
+	return event.GroupID, false, nil
 }
 
-func deleteSentryIssue(token, issueID string) error {
-	url := fmt.Sprintf("https://sentry.io/api/0/issues/%s/", issueID)
-	req, err := http.NewRequest("DELETE", url, nil)
-	if err != nil {
-		return fmt.Errorf("creating delete request: %w", err)
+// issueOpenedByThisRun reports whether an issue first seen at firstSeen was
+// opened by a panic triggered at panicStart. The minute of slack absorbs clock
+// skew; an unknown (zero) firstSeen counts as older.
+func issueOpenedByThisRun(firstSeen, panicStart time.Time) bool {
+	return !firstSeen.Before(panicStart.Add(-time.Minute))
+}
+
+// fetchIssueFirstSeen returns when Sentry first saw an event in the issue.
+func fetchIssueFirstSeen(ctx context.Context, baseURL, token, issueID string) (time.Time, error) {
+	var issue struct {
+		FirstSeen time.Time `json:"firstSeen"`
 	}
+	reqURL := fmt.Sprintf("%s/issues/%s/", baseURL, issueID)
+	if _, err := sentryRequest(ctx, "GET", reqURL, token, http.StatusOK, &issue); err != nil {
+		return time.Time{}, err
+	}
+	return issue.FirstSeen, nil
+}
 
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
-	client := &http.Client{Timeout: 30 * time.Second}
-
+func deleteSentryIssue(ctx context.Context, baseURL, token, issueID string) error {
 	log.Printf("Deleting Sentry issue: %s", issueID)
-	resp, err := client.Do(req)
+	reqURL := fmt.Sprintf("%s/issues/%s/", baseURL, issueID)
+	_, err := sentryRequest(ctx, "DELETE", reqURL, token, http.StatusAccepted, nil)
+	return err
+}
+
+// sentryRequest sends an authenticated Sentry API request and, if out is
+// non-nil, decodes the JSON response into it. A response other than want is an
+// error. The returned status is 0 if no response was received.
+func sentryRequest(
+	ctx context.Context, method, reqURL, token string, want int, out interface{},
+) (status int, _ error) {
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, nil)
 	if err != nil {
-		return fmt.Errorf("executing delete request: %w", err)
+		return 0, errors.Wrap(err, "creating request")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := sentryHTTPClient.Do(req)
+	if err != nil {
+		return 0, errors.Wrap(err, "executing request")
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusAccepted {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
+	if resp.StatusCode != want {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return resp.StatusCode, errors.Newf(
+			"unexpected status code: %d, body: %s", resp.StatusCode, string(body))
 	}
-
-	return nil
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return resp.StatusCode, errors.Wrap(err, "parsing response")
+		}
+	}
+	return resp.StatusCode, nil
 }
 
 type GitHubIssue struct {
@@ -162,7 +242,8 @@ func findGitHubIssues(token string, version string) ([]GitHubIssue, error) {
 }
 
 func main() {
-	// requires issues:admin scope
+	// Needs project:read to look up the panic's event, and event:read and
+	// event:admin to fetch and delete its issue.
 	sentryToken := os.Getenv("SENTRY_AUTH_TOKEN")
 	if sentryToken == "" {
 		log.Fatal("SENTRY_AUTH_TOKEN environment variable is required")
@@ -313,10 +394,17 @@ func triggerPanicAndCleanup(
 
 	// crdb_internal access is gated behind the allow_unsafe_internals session
 	// variable (default off), so enable it before triggering the panic.
-	panicCmd := exec.Command(cockroachPath, "demo", "--insecure", "-e",
+	panicStart := timeutil.Now()
+	panicCtx, cancel := context.WithTimeout(ctx, panicCommandTimeout)
+	defer cancel()
+	panicCmd := exec.CommandContext(panicCtx, cockroachPath, "demo", "--insecure", "-e",
 		"set allow_unsafe_internals = true; select crdb_internal.force_panic('testing');")
 	out, runErr := panicCmd.CombinedOutput()
-	log.Printf("panic command output: %s", string(out))
+	output := string(out)
+	log.Printf("panic command output: %s", output)
+	if panicCtx.Err() != nil {
+		return errors.Newf("panic command timed out after %s (output: %q)", panicCommandTimeout, output)
+	}
 
 	// force_panic crashes the single-process demo, so a non-zero exit (an
 	// *exec.ExitError) is the expected, successful outcome and its exit code is
@@ -325,39 +413,38 @@ func triggerPanicAndCleanup(
 	// so no panic (and no Sentry event) was produced.
 	var exitErr *exec.ExitError
 	if runErr != nil && !errors.As(runErr, &exitErr) {
-		return errors.Wrapf(runErr, "running panic command (output: %q)", string(out))
-	}
-	// Even on a clean-looking exit, confirm the panic actually fired: the crash
-	// reporter shouts "a panic has occurred!" (and "a SQL panic has occurred...")
-	// to stderr precisely so it is always visible. If that marker is absent the
-	// SQL errored before reaching force_panic (e.g. a missing privilege), so no
-	// event was emitted; fail now with the output instead of sleeping a minute
-	// and returning the misleading "no Sentry issues found".
-	if !strings.Contains(string(out), "panic has occurred") {
-		return errors.Newf(
-			"panic command did not trigger a panic (output: %q)", string(out))
+		return errors.Wrapf(runErr, "running panic command (output: %q)", output)
 	}
 
-	// After running the panic command, find and delete Sentry issues.
-	issues, err := findSentryIssues(sentryToken)
+	eventID, err := eventIDFromPanicOutput(output)
 	if err != nil {
-		return errors.Wrap(err, "finding Sentry issues")
+		return err
 	}
-	if len(issues) == 0 {
-		// The panic was emitted (checked above) but Sentry has no matching issue:
-		// most likely an ingest/query problem rather than a failed panic.
-		return errors.New("no Sentry issues found (panic was emitted but not ingested)")
+	issueID, err := waitForSentryIssue(
+		ctx, sentryAPIURL, sentryToken, eventID, sentryIngestTimeout, sentryPollInterval)
+	if err != nil {
+		return err
 	}
+	log.Printf("Sentry ingested event %s as issue %s", eventID, issueID)
 
-	log.Printf("Found %d issues matching the query", len(issues))
-	for _, issue := range issues {
-		if err := deleteSentryIssue(sentryToken, issue.ID); err != nil {
-			log.Printf("Error deleting Sentry issue %s: %v", issue.ID, err)
-		} else {
-			log.Printf("Successfully deleted Sentry issue %s (title: %s, first seen: %s, last seen: %s)",
-				issue.ID, issue.Title, issue.FirstSeen, issue.LastSeen)
-		}
+	// Delete the issue so the next release's panic opens a new one, but only if
+	// this run's panic opened it: an older issue the event was grouped into may
+	// hold real crash reports. Fail rather than skip, since later panics will keep
+	// landing in that issue until someone deletes it by hand.
+	firstSeen, err := fetchIssueFirstSeen(ctx, sentryAPIURL, sentryToken, issueID)
+	if err != nil {
+		return errors.Wrapf(err, "fetching Sentry issue %s", issueID)
 	}
+	if !issueOpenedByThisRun(firstSeen, panicStart) {
+		return errors.Newf("Sentry grouped event %s into issue %s, first seen at %s, before this "+
+			"run's panic; delete that issue in Sentry if it only holds release-check panics, "+
+			"then re-run this job",
+			eventID, issueID, firstSeen.Format(time.RFC3339))
+	}
+	if err := deleteSentryIssue(ctx, sentryAPIURL, sentryToken, issueID); err != nil {
+		return errors.Wrapf(err, "deleting Sentry issue %s", issueID)
+	}
+	log.Printf("Successfully deleted Sentry issue %s", issueID)
 	return nil
 }
 
