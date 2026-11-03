@@ -2535,7 +2535,18 @@ func (n *Node) gossipSubscription(
 	// feels fragile, though, especially during the initial information dump.
 	// Instead, we say that if the channel ever blocks for more than some
 	// duration, terminate the subscription.
-	entC := make(chan *kvpb.GossipSubscriptionEvent, 256)
+	//
+	// TODO(iskettaneh): We needed the timeout and termination because all
+	// gossip callbacks used to run on a single goroutine, so a slow subscription
+	// callback delayed every other gossip callback registered on this node.
+	// Since cockroachdb/cockroach#144557, each callback registration runs on its
+	// own goroutine, so we should be able to remove this logic altogether.
+	//
+	// entC uses a large buffer so that it can hold the initial replay of every
+	// matching key. Otherwise, a short stall in the loop below could terminate a
+	// new subscription. A 300-node cluster with 12 stores per node replays 1
+	// cluster ID + 300 node descriptors + 3600 store descriptors = 3901 events.
+	entC := make(chan *kvpb.GossipSubscriptionEvent, 4096)
 	entCClosed := false
 	var callbackMu syncutil.Mutex
 	for i := range args.Patterns {
@@ -2555,7 +2566,7 @@ func (n *Node) gossipSubscription(
 				event.Key = key
 				event.Content = content
 				event.PatternMatched = pattern
-				const maxBlockDur = 1 * time.Millisecond
+				const maxBlockDur = 10 * time.Millisecond
 				select {
 				case entC <- &event:
 				default:
