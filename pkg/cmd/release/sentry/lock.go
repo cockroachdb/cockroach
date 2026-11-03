@@ -22,18 +22,15 @@ import (
 
 // The release pipeline runs many releases in parallel (one per supported
 // series). Each one triggers an identical `force_panic('testing')` demo crash,
-// which Sentry groups into a single issue by stack trace. Without coordination
-// the parallel runs clobber each other: the version-agnostic Sentry query
-// matches every run's panic, and whichever run deletes the issue first leaves
-// the others to either delete an issue another run still needed or fail with
-// "no Sentry issues found".
+// and Sentry groups the resulting events into issues by stack trace, so a run
+// that deletes its issue also deletes any other run's event grouped into it.
 //
 // To avoid this we serialize the panic->find->delete critical section across
 // all parallel releases with a global advisory lock backed by a single GCS
-// object. Because the panic itself happens while the lock is held, at most one
-// run's synthetic issue exists un-deleted at any time, so each run sees only its
-// own issue. The expensive parts (the Bazel build and artifact download) run
-// outside the lock and stay fully parallel.
+// object. Because the panic itself happens while the lock is held, no run
+// deletes an issue while another run is still waiting for its event. The
+// expensive parts (the Bazel build and artifact download) run outside the lock
+// and stay fully parallel.
 //
 // The lock object stores who holds it and since when, so a lock left behind by
 // a run that died without releasing (e.g. an OOM-killed runner) can be reclaimed
@@ -46,14 +43,15 @@ const (
 	lockObject = "locks/sentry-panic.lock"
 
 	// lockTTL bounds how long a lock is honored before it is treated as
-	// abandoned. It must comfortably exceed the critical section's real runtime
-	// (a panic plus the one-minute Sentry settle wait plus a few API calls).
-	lockTTL = 15 * time.Minute
+	// abandoned. It must comfortably exceed the critical section's worst case:
+	// panicCommandTimeout, sentryIngestTimeout and a few request timeouts, about
+	// six minutes.
+	lockTTL = 10 * time.Minute
 
-	// lockAcquireTimeout bounds how long a run waits for the lock. With a handful
-	// of parallel releases each holding the lock for ~80s, the worst-case wait is
-	// only a few minutes; 30 minutes leaves generous headroom before giving up.
-	lockAcquireTimeout = 30 * time.Minute
+	// lockAcquireTimeout bounds how long a run waits for the lock. It must exceed
+	// lockTTL so a waiter outlasts a dead holder's lock, and still leave room for
+	// the build, the wait and the hold in the Sentry job's 30-minute timeout.
+	lockAcquireTimeout = 13 * time.Minute
 
 	// lockPollInterval is the delay between acquire attempts while the lock is
 	// held by another run.

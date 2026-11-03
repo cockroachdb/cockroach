@@ -34,6 +34,19 @@ func TestLockIsStale(t *testing.T) {
 	}
 }
 
+func TestLockTimeouts(t *testing.T) {
+	// The last poll can overrun sentryIngestTimeout by one interval and one
+	// request, followed by the first-seen and delete requests.
+	worstHold := panicCommandTimeout + sentryIngestTimeout + sentryPollInterval + 3*sentryRequestTimeout
+	if lockTTL <= worstHold {
+		t.Errorf("lockTTL (%s) must exceed the worst-case hold (%s)", lockTTL, worstHold)
+	}
+	// A waiter must outlast a dead holder's lock to reclaim it.
+	if lockAcquireTimeout <= lockTTL {
+		t.Errorf("lockAcquireTimeout (%s) must exceed lockTTL (%s)", lockAcquireTimeout, lockTTL)
+	}
+}
+
 func TestLockMetadataRoundTrip(t *testing.T) {
 	in := lockMetadata{
 		Version:    "v24.1.31",
