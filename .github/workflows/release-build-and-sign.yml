@@ -977,7 +977,7 @@ jobs:
           BUILD_VCS_NUMBER: ${{ inputs.sha || github.sha }}
         run: |
           if ! build/github/release-sentry-panic.sh; then
-            echo "::warning title=Sentry panic failed::Could not trigger the Sentry panic for this release (non-blocking). The release is unaffected; re-run this job on its own to retry."
+            echo "::warning title=Sentry panic check failed::The Sentry panic check failed for this release (non-blocking). The release is unaffected; see this step's log for the cause and whether a re-run will help."
             exit 1
           fi
 
