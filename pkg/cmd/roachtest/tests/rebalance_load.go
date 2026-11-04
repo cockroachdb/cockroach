@@ -187,6 +187,7 @@ func registerRebalanceLoad(r registry.Registry) {
 			duration := leaseAndReplicaRebalanceDuration
 			monitor := false
 			randomized := false
+			cockroachBinary := registry.RandomizedCockroach
 			// Concurrency is set high enough to produce meaningful
 			// replica-attributed CPU on all stores so the rebalancer has a
 			// signal to act on.
@@ -200,8 +201,8 @@ func registerRebalanceLoad(r registry.Registry) {
 
 			// When running mixed-version tests, disable IBM cloud,
 			// add the test to the MixedVersion registry, set the
-			// leases to be DefaultLeases, and enable monitoring and
-			// randomization.
+			// leases to be DefaultLeases, enable monitoring and
+			// randomization, and use the standard cockroach binary.
 			if testKind == "mixed-version" {
 				// Disabled on IBM because s390x is only built on master and mixed-version
 				// is impossible to test as of 05/2025.
@@ -210,6 +211,11 @@ func registerRebalanceLoad(r registry.Registry) {
 				leases = registry.DefaultLeases
 				monitor = true
 				randomized = true
+				// Older versions run release binaries, which have no runtime
+				// assertions. A runtime-assertions binary spends ~3x the CPU per
+				// request, which the load-based rebalancer can't balance without
+				// fighting lease count rebalancing.
+				cockroachBinary = registry.StandardCockroach
 			}
 
 			// When running multi-store tests, switch to GCE and configure
@@ -236,6 +242,7 @@ func registerRebalanceLoad(r registry.Registry) {
 					Leases:           leases,
 					Monitor:          monitor,
 					Randomized:       randomized,
+					CockroachBinary:  cockroachBinary,
 					Run: func(ctx context.Context, t test.Test, c cluster.Cluster) {
 						if c.IsLocal() {
 							if testKind == "multi-store" {
