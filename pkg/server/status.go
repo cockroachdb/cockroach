@@ -502,14 +502,26 @@ func (b *baseStatusServer) localTransactionContentionEvents(
 	// Ignore error returned by ForEachEvent() since if our own callback doesn't
 	// return error, ForEachEvent() also doesn't return error.
 	_ = registry.ForEachEvent(func(event *contentionpb.ExtendedContentionEvent) error {
-		if shouldRedactContendingKey {
-			event.BlockingEvent.Key = []byte{}
-		}
 		resp.Events = append(resp.Events, *event)
 		return nil
 	})
+	if shouldRedactContendingKey {
+		redactTransactionContentionEvents(resp.Events)
+	}
 
 	return resp
+}
+
+// redactTransactionContentionEvents clears the raw KV keys, which can contain
+// primary key values, from the given events in place. Two fields hold keys:
+// BlockingEvent.Key is the key the waiting transaction contended on, and
+// BlockingEvent.TxnMeta.Key is the anchor key of the blocking transaction
+// (typically the first key it locked), which need not be the contended key.
+func redactTransactionContentionEvents(events []contentionpb.ExtendedContentionEvent) {
+	for i := range events {
+		events[i].BlockingEvent.Key = nil
+		events[i].BlockingEvent.TxnMeta.Key = nil
+	}
 }
 
 // A statusServer provides a RESTful status API.
@@ -4571,7 +4583,16 @@ func (s *statusServer) TransactionContentionEvents(
 		if err != nil {
 			return nil, err
 		}
-		return statusClient.TransactionContentionEvents(ctx, req)
+		resp, err := statusClient.TransactionContentionEvents(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		// The remote node redacts its response itself, unless it runs an older
+		// binary in a mixed-version cluster, so redact here as well.
+		if shouldRedactContendingKey {
+			redactTransactionContentionEvents(resp.Events)
+		}
+		return resp, nil
 	}
 
 	rpcCallFn := func(ctx context.Context, statusClient serverpb.RPCStatusClient, _ roachpb.NodeID) (*serverpb.TransactionContentionEventsResponse, error) {
@@ -4600,6 +4621,10 @@ func (s *statusServer) TransactionContentionEvents(
 	sort.Slice(resp.Events, func(i, j int) bool {
 		return resp.Events[i].CollectionTs.Before(resp.Events[j].CollectionTs)
 	})
+	// See the comment on the single-node case above.
+	if shouldRedactContendingKey {
+		redactTransactionContentionEvents(resp.Events)
+	}
 
 	return resp, nil
 }
