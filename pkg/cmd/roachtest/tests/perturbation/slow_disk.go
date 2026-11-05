@@ -33,7 +33,13 @@ var _ perturbation = &slowDisk{}
 func (s *slowDisk) setup() variations {
 	s.slowLiveness = true
 	s.walFailover = true
-	return setup(s, math.Inf(1))
+	v := setup(s, math.Inf(1))
+	// During WAL failover, the throttled store's memtable queue grows past the
+	// default flushable ingest limit. A snapshot ingest past that limit blocks
+	// every write on the store until the queue flushes, so raise the multiplier
+	// further.
+	v.clusterSettings["storage.flushable_ingest_limit_multiplier_during_failover"] = "16"
+	return v
 }
 
 func (s *slowDisk) setupMetamorphic(rng *rand.Rand) variations {
