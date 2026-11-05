@@ -1885,10 +1885,10 @@ def go_deps():
         patches = [
             "@com_github_cockroachdb_cockroach//build/patches:com_github_cockroachdb_pebble.patch",
         ],
-        sha256 = "8c6b33ed30060dc1069436a2c10ea13205ea9867d307f4c0a6c14a6e3d8e8196",
-        strip_prefix = "github.com/cockroachdb/pebble@v0.0.0-20261026150849-ee63d0f8477b",
+        sha256 = "7bd3a789a79e2281e366c13af0199af7ecb1ca3e6ba29c2b5d46f5f191ce3cad",
+        strip_prefix = "github.com/cockroachdb/pebble@v0.0.0-20261028175645-c3d2f27b170e",
         urls = [
-            "https://storage.googleapis.com/cockroach-godeps/gomod/github.com/cockroachdb/pebble/com_github_cockroachdb_pebble-v0.0.0-20261026150849-ee63d0f8477b.zip",
+            "https://storage.googleapis.com/cockroach-godeps/gomod/github.com/cockroachdb/pebble/com_github_cockroachdb_pebble-v0.0.0-20261028175645-c3d2f27b170e.zip",
         ],
     )
     go_repository(
