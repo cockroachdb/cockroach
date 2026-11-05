@@ -543,8 +543,12 @@ func TestTransactionContentionEvents(t *testing.T) {
 					require.Contains(t, err.Error(), "status: 403")
 				} else {
 					require.NoError(t, err)
+					require.NotEmpty(t, resp.Events)
 				}
 
+				// The anchor key of a blocking transaction is not guaranteed to be
+				// set for every event, so we count the events that have one.
+				var numAnchorKeys int
 				for _, event := range resp.Events {
 					require.NotEqual(t, event.WaitingStmtFingerprintID, 0)
 					require.NotEqual(t, event.WaitingStmtID.String(), clusterunique.ID{}.String())
@@ -554,7 +558,14 @@ func TestTransactionContentionEvents(t *testing.T) {
 						expectationStr,
 						len(event.BlockingEvent.Key),
 					)
+					if len(event.BlockingEvent.TxnMeta.Key) > 0 {
+						numAnchorKeys++
+					}
 				}
+				require.Equal(t, tc.canViewContendingKey, numAnchorKeys > 0,
+					"expected to %s, but %d blocking txn anchor keys have been retrieved",
+					expectationStr, numAnchorKeys,
+				)
 			})
 
 		})
