@@ -568,6 +568,45 @@ func TestTransactionContentionEvents(t *testing.T) {
 				)
 			})
 
+			// The same contention event is also recorded in the contention
+			// registry, which the contention_events endpoints serialize.
+			for _, path := range []string{"contention_events", "local_contention_events"} {
+				t.Run("http_"+path, func(t *testing.T) {
+					var resp serverpb.ListContentionEventsResponse
+					err := srvtestutils.GetStatusJSONProtoWithAdminOption(s, path, &resp, tc.isAdmin)
+					if tc.testName == "nopermission" {
+						require.Contains(t, err.Error(), "status: 403")
+						return
+					}
+					require.NoError(t, err)
+					require.NotEmpty(t, resp.Events.IndexContentionEvents)
+
+					var numKeys, numVisibleKeys int
+					countKey := func(key []byte) {
+						numKeys++
+						if len(key) > 0 {
+							numVisibleKeys++
+						}
+					}
+					for _, ice := range resp.Events.IndexContentionEvents {
+						for _, skc := range ice.Events {
+							countKey(skc.Key)
+						}
+					}
+					for _, nkc := range resp.Events.NonSQLKeysContention {
+						countKey(nkc.Key)
+					}
+					expectedVisibleKeys := 0
+					if tc.canViewContendingKey {
+						expectedVisibleKeys = numKeys
+					}
+					require.Equal(t, expectedVisibleKeys, numVisibleKeys,
+						"expected to %s, but %d of %d keys have been retrieved",
+						expectationStr, numVisibleKeys, numKeys,
+					)
+				})
+			}
+
 		})
 	}
 }

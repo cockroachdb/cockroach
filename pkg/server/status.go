@@ -348,10 +348,33 @@ func (b *baseStatusServer) ListLocalContentionEvents(
 		// already returns a proper gRPC error status.
 		return nil, err
 	}
+	shouldRedact, err := b.privilegeChecker.ShouldRedactActivity(ctx)
+	if err != nil {
+		return nil, srverrors.ServerError(ctx, err)
+	}
 
+	events := b.sqlServer.execCfg.ContentionRegistry.Serialize()
+	if shouldRedact {
+		redactSerializedContentionRegistry(&events)
+	}
 	return &serverpb.ListContentionEventsResponse{
-		Events: b.sqlServer.execCfg.ContentionRegistry.Serialize(),
+		Events: events,
 	}, nil
+}
+
+// redactSerializedContentionRegistry clears the contended keys, which can
+// contain primary key values, from the given registry in place. Table and
+// index IDs, counts, durations and transaction IDs are kept.
+func redactSerializedContentionRegistry(registry *contentionpb.SerializedRegistry) {
+	for i := range registry.IndexContentionEvents {
+		events := registry.IndexContentionEvents[i].Events
+		for j := range events {
+			events[j].Key = nil
+		}
+	}
+	for i := range registry.NonSQLKeysContention {
+		registry.NonSQLKeysContention[i].Key = nil
+	}
 }
 
 func (b *baseStatusServer) ListLocalDistSQLFlows(
@@ -3775,6 +3798,10 @@ func (s *statusServer) ListContentionEvents(
 		// already returns a proper gRPC error status.
 		return nil, err
 	}
+	shouldRedact, err := s.privilegeChecker.ShouldRedactActivity(ctx)
+	if err != nil {
+		return nil, srverrors.ServerError(ctx, err)
+	}
 
 	var response serverpb.ListContentionEventsResponse
 	nodeFn := func(ctx context.Context, statusClient serverpb.RPCStatusClient, _ roachpb.NodeID) (*serverpb.ListContentionEventsResponse, error) {
@@ -3804,6 +3831,11 @@ func (s *statusServer) ListContentionEvents(
 		nodeFn,
 		responseFn, errorFn); err != nil {
 		return nil, srverrors.ServerError(ctx, err)
+	}
+	// Each node redacts its own response, unless it runs an older binary in a
+	// mixed-version cluster, so redact the merged response as well.
+	if shouldRedact {
+		redactSerializedContentionRegistry(&response.Events)
 	}
 	return &response, nil
 }
