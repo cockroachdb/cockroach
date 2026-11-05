@@ -8,12 +8,14 @@ package sql_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/cockroachdb/cockroach/pkg/base"
 	"github.com/cockroachdb/cockroach/pkg/security/username"
+	"github.com/cockroachdb/cockroach/pkg/sql/sem/eval"
 	"github.com/cockroachdb/cockroach/pkg/sql/sessiondatapb"
 	"github.com/cockroachdb/cockroach/pkg/testutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/datapathutils"
@@ -26,6 +28,7 @@ import (
 	"github.com/cockroachdb/datadriven"
 	"github.com/cockroachdb/errors"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -322,4 +325,85 @@ func TestDeserializeSessionRejectsCraftedIsSuperuser(t *testing.T) {
 	require.NoError(t, conn.QueryRow(ctx, "SHOW is_superuser").Scan(&isSuperuser))
 	require.Equalf(t, "off", isSuperuser,
 		"crafted IsSuperuser=true in deserialize_session payload leaked into session")
+}
+
+// TestSessionMigrationPreservesAllowUnsafeInternals verifies that
+// allow_unsafe_internals survives session migration. The variable carries no
+// privilege (any user can SET it), so deserialize_session must not reset it.
+func TestSessionMigrationPreservesAllowUnsafeInternals(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	// The test reads the log files, which -show-logs would not create.
+	defer log.ScopeWithoutShowLogs(t).Close(t)
+
+	ctx := context.Background()
+	srv := serverutils.StartServerOnly(t, base.TestServerArgs{
+		Knobs: base.TestingKnobs{
+			// Test servers default UnsafeOverride to always-allow, which would
+			// make the session variable irrelevant.
+			SQLEvalContext: &eval.TestingKnobs{
+				UnsafeOverride: func() *bool { return nil },
+			},
+		},
+	})
+	defer srv.Stopper().Stop(ctx)
+	s := srv.ApplicationLayer()
+
+	rootDB := sqlutils.MakeSQLRunner(s.SQLConn(t))
+	rootDB.Exec(t, "CREATE USER testuser")
+
+	pgURL, cleanup := s.PGUrl(
+		t,
+		serverutils.CertsDirPrefix("StartServer"),
+		serverutils.User("testuser"),
+	)
+	defer cleanup()
+	pgURL.Path = "defaultdb"
+
+	connect := func() *pgx.Conn {
+		config, err := pgx.ParseConfig(pgURL.String())
+		require.NoError(t, err)
+		config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+		conn, err := pgx.ConnectConfig(ctx, config)
+		require.NoError(t, err)
+		return conn
+	}
+
+	src := connect()
+	defer func() { _ = src.Close(ctx) }()
+	_, err := src.Exec(ctx, "SET allow_unsafe_internals = true")
+	require.NoError(t, err)
+	_, err = src.Exec(ctx, "PREPARE p AS SELECT count(*) > 0 AS migrated FROM crdb_internal.tables")
+	require.NoError(t, err)
+	var state []byte
+	require.NoError(t, src.QueryRow(ctx, "SELECT crdb_internal.serialize_session()").Scan(&state))
+
+	// Confirm the restriction is enforced before migration, so that the checks
+	// below fail if anything else turns it off.
+	dst := connect()
+	defer func() { _ = dst.Close(ctx) }()
+	var val string
+	require.NoError(t, dst.QueryRow(ctx, "SHOW allow_unsafe_internals").Scan(&val))
+	require.Equal(t, "off", val)
+	_, err = dst.Exec(ctx, "SELECT count(*) > 0 AS before_migration FROM crdb_internal.tables")
+	require.ErrorContains(t, err, "Access to crdb_internal and system is restricted")
+
+	var ok bool
+	require.NoError(t, dst.QueryRow(ctx, "SELECT crdb_internal.deserialize_session($1)", state).Scan(&ok))
+	require.True(t, ok)
+
+	// A failed re-prepare during migration is only logged, and the statement is
+	// prepared again at EXECUTE, so check the log as well as EXECUTE.
+	log.FlushFiles()
+	entries, err := log.FetchEntriesFromFiles(0, math.MaxInt64, 10,
+		regexp.MustCompile(`could not prepare statement during session migration`),
+		log.WithMarkedSensitiveData)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+
+	// Use assert so that each symptom is reported independently.
+	assert.NoError(t, dst.QueryRow(ctx, "SHOW allow_unsafe_internals").Scan(&val))
+	assert.Equal(t, "on", val)
+	assert.NoError(t, dst.QueryRow(ctx, "EXECUTE p").Scan(&ok))
+	assert.NoError(t, dst.QueryRow(ctx,
+		"SELECT count(*) > 0 AS after_migration FROM crdb_internal.tables").Scan(&ok))
 }

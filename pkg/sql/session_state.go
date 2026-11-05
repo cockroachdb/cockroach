@@ -151,7 +151,6 @@ func (p *planner) DeserializeSessionState(
 	sd.IsSuperuser = willBeSuperuser
 	sd.SystemIdentityProto = evalCtx.SessionData().SystemIdentityProto
 	sd.Internal = false
-	sd.AllowUnsafeInternals = false
 
 	// Apply the migrated session data before re-preparing the statements below,
 	// so that they resolve names under the origin session's search_path and
