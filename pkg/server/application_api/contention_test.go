@@ -409,6 +409,12 @@ func TestTransactionContentionEvents(t *testing.T) {
 		false, /* isAdmin */
 	)
 
+	// redactedRole lets a test case grant VIEWACTIVITYREDACTED to the
+	// non-admin user through role membership.
+	const redactedRole = "viewactivityredacted_role"
+	sqlConn1.Exec(t, fmt.Sprintf("CREATE ROLE %s", redactedRole))
+	sqlConn1.Exec(t, fmt.Sprintf("GRANT SYSTEM VIEWACTIVITYREDACTED TO %s", redactedRole))
+
 	type testCase struct {
 		testName             string
 		userName             string
@@ -432,11 +438,32 @@ func TestTransactionContentionEvents(t *testing.T) {
 			revokePerm:           fmt.Sprintf("ALTER USER %s NOVIEWACTIVITYREDACTED", nonAdminUser),
 		},
 		{
+			testName:             "viewactivityredacted_system_privilege",
+			userName:             nonAdminUser,
+			canViewContendingKey: false,
+			grantPerm:            fmt.Sprintf("GRANT SYSTEM VIEWACTIVITYREDACTED TO %s", nonAdminUser),
+			revokePerm:           fmt.Sprintf("REVOKE SYSTEM VIEWACTIVITYREDACTED FROM %s", nonAdminUser),
+		},
+		{
+			testName:             "viewactivityredacted_inherited_system_privilege",
+			userName:             nonAdminUser,
+			canViewContendingKey: false,
+			grantPerm:            fmt.Sprintf("GRANT %s TO %s", redactedRole, nonAdminUser),
+			revokePerm:           fmt.Sprintf("REVOKE %s FROM %s", redactedRole, nonAdminUser),
+		},
+		{
 			testName:             "viewactivity",
 			userName:             nonAdminUser,
 			canViewContendingKey: true,
 			grantPerm:            fmt.Sprintf("ALTER USER %s VIEWACTIVITY", nonAdminUser),
 			revokePerm:           fmt.Sprintf("ALTER USER %s NOVIEWACTIVITY", nonAdminUser),
+		},
+		{
+			testName:             "viewactivity_system_privilege",
+			userName:             nonAdminUser,
+			canViewContendingKey: true,
+			grantPerm:            fmt.Sprintf("GRANT SYSTEM VIEWACTIVITY TO %s", nonAdminUser),
+			revokePerm:           fmt.Sprintf("REVOKE SYSTEM VIEWACTIVITY FROM %s", nonAdminUser),
 		},
 		{
 			testName:             "viewactivity_and_viewactivtyredacted",

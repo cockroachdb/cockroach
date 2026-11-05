@@ -125,6 +125,18 @@ func (c *adminPrivilegeChecker) RequireViewActivityAndNoViewActivityRedactedPerm
 	return nil
 }
 
+// ShouldRedactActivity is part of the CheckerForRPCHandlers interface.
+func (c *adminPrivilegeChecker) ShouldRedactActivity(ctx context.Context) (bool, error) {
+	userName, isAdmin, err := c.GetUserAndRole(ctx)
+	if err != nil {
+		return false, err
+	}
+	if isAdmin {
+		return false, nil
+	}
+	return c.HasPrivilegeOrRoleOption(ctx, userName, privilege.VIEWACTIVITYREDACTED)
+}
+
 // RequireViewClusterMetadataPermission requires the user have admin
 // or the VIEWCLUSTERMETADATA system privilege and returns an error if
 // the user does not have it.

@@ -4273,18 +4273,9 @@ func (s *statusServer) TransactionContentionEvents(
 		return nil, err
 	}
 
-	user, isAdmin, err := s.privilegeChecker.GetUserAndRole(ctx)
+	shouldRedactContendingKey, err := s.privilegeChecker.ShouldRedactActivity(ctx)
 	if err != nil {
 		return nil, srverrors.ServerError(ctx, err)
-	}
-
-	shouldRedactContendingKey := false
-	if !isAdmin {
-		shouldRedactContendingKey, err =
-			s.privilegeChecker.HasRoleOption(ctx, user, roleoption.VIEWACTIVITYREDACTED)
-		if err != nil {
-			return nil, srverrors.ServerError(ctx, err)
-		}
 	}
 
 	if roachpb.NodeID(s.serverIterator.getID()) == 0 {

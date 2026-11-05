@@ -41,6 +41,19 @@ type CheckerForRPCHandlers interface {
 
 	RequireViewActivityOrViewActivityRedactedPermission(ctx context.Context) error
 	RequireViewActivityAndNoViewActivityRedactedPermission(ctx context.Context) error
+
+	// ShouldRedactActivity returns whether sensitive values in activity data
+	// (e.g. contention keys) must be redacted from responses to the current
+	// user. This is the case for non-admin users with VIEWACTIVITYREDACTED,
+	// whether it was granted as a system privilege (directly or through role
+	// membership) or as a role option. VIEWACTIVITYREDACTED takes precedence
+	// over VIEWACTIVITY when a user has both, matching
+	// HasViewActivityOrViewActivityRedactedRole on the SQL side.
+	//
+	// Note that the function returns plain errors, and it is the caller's
+	// responsibility to convert them through srverrors.ServerError.
+	ShouldRedactActivity(ctx context.Context) (bool, error)
+
 	RequireViewClusterMetadataPermission(ctx context.Context) error
 	RequireRepairClusterPermission(ctx context.Context) error
 	RequireViewDebugPermission(ctx context.Context) error
