@@ -85,6 +85,13 @@ jobs:
   check_generated_code:
     runs-on: [self-hosted, "${{ startsWith(github.ref, 'refs/heads/trunk-merge/') && 'ubuntu_ondemand_2004' || 'ubuntu_2004' }}"]
     timeout-minutes: 60
+    env:
+      # Fetch public modules (go mod tidy, swag's go list) through Dev Inf's
+      # caching proxy, which the runners reach over Private Service Connect.
+      # `|` falls back to proxy.golang.org on any error, and `,direct` keeps
+      # Go's default fallback. Private modules skip both through the GOPRIVATE
+      # that setup-private-go-modules sets.
+      GOPROXY: "https://golang-proxy.crdb.dev|https://proxy.golang.org,direct"
     steps:
       - uses: actions/checkout@v4
         with:
