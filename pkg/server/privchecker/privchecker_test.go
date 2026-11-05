@@ -52,6 +52,10 @@ func TestAdminPrivilegeChecker(t *testing.T) {
 	sqlDB.Exec(t, "CREATE USER withvaandredactedglobalprivilege")
 	sqlDB.Exec(t, "GRANT SYSTEM VIEWACTIVITY TO withvaandredactedglobalprivilege")
 	sqlDB.Exec(t, "GRANT SYSTEM VIEWACTIVITYREDACTED TO withvaandredactedglobalprivilege")
+	sqlDB.Exec(t, "CREATE ROLE varedactedrole")
+	sqlDB.Exec(t, "GRANT SYSTEM VIEWACTIVITYREDACTED TO varedactedrole")
+	sqlDB.Exec(t, "CREATE USER withvaredactedinherited")
+	sqlDB.Exec(t, "GRANT varedactedrole TO withvaredactedinherited")
 	sqlDB.Exec(t, "CREATE USER withviewclustermetadata")
 	sqlDB.Exec(t, "GRANT SYSTEM VIEWCLUSTERMETADATA TO withviewclustermetadata")
 	sqlDB.Exec(t, "CREATE USER withviewdebug")
@@ -95,8 +99,25 @@ func TestAdminPrivilegeChecker(t *testing.T) {
 	withVaGlobalPrivilege := username.MakeSQLUsernameFromPreNormalizedString("withvaglobalprivilege")
 	withVaRedactedGlobalPrivilege := username.MakeSQLUsernameFromPreNormalizedString("withvaredactedglobalprivilege")
 	withVaAndRedactedGlobalPrivilege := username.MakeSQLUsernameFromPreNormalizedString("withvaandredactedglobalprivilege")
+	withVaRedactedInherited := username.MakeSQLUsernameFromPreNormalizedString("withvaredactedinherited")
 	withviewclustermetadata := username.MakeSQLUsernameFromPreNormalizedString("withviewclustermetadata")
 	withViewDebug := username.MakeSQLUsernameFromPreNormalizedString("withviewdebug")
+
+	// Test ShouldRedactActivity. Redaction must not depend on how
+	// VIEWACTIVITYREDACTED was granted.
+	shouldRedactTests := map[username.SQLUsername]bool{
+		withAdmin: false, withVa: false, withVaRedacted: true, withVaAndRedacted: true, withoutPrivs: false,
+		withVaGlobalPrivilege: false, withVaRedactedGlobalPrivilege: true, withVaAndRedactedGlobalPrivilege: true,
+		withVaRedactedInherited: true,
+	}
+	for userName, wantRedact := range shouldRedactTests {
+		t.Run(fmt.Sprintf("shouldRedactActivity-%s", userName), func(t *testing.T) {
+			ctx := metadata.NewIncomingContext(ctx, metadata.New(map[string]string{"websessionuser": userName.SQLIdentifier()}))
+			shouldRedact, err := underTest.ShouldRedactActivity(ctx)
+			require.NoError(t, err)
+			require.Equal(t, wantRedact, shouldRedact)
+		})
+	}
 
 	tests := []struct {
 		name            string
