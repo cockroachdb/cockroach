@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -30,7 +30,7 @@ const (
 	// doctorStatusVersion is the current "version" of the status checks
 	// performed by `dev doctor``. Increasing it will force doctor to be re-run
 	// before other dev commands can be run.
-	doctorStatusVersion = 13
+	doctorStatusVersion = 14
 
 	noCacheFlag     = "no-cache"
 	interactiveFlag = "interactive"
@@ -183,28 +183,11 @@ Please run `+"`xcode-select --install`"+` (this is needed even if you have a ful
 	{
 		name: "githooks",
 		check: func(d *dev, ctx context.Context, cfg doctorConfig) string {
-			if _, err := d.exec.CommandContextSilent(ctx, "git", "rev-parse", "--is-inside-work-tree"); err != nil {
+			if _, err := d.gitOutput(ctx, "rev-parse", "--is-inside-work-tree"); err != nil {
 				return err.Error()
 			}
-			stdout, err := d.exec.CommandContextSilent(ctx, "git", "rev-parse", "--git-path", "hooks")
-			if err != nil {
+			if err := d.installGitHooks(ctx); err != nil {
 				return err.Error()
-			}
-			gitHooksDir := strings.TrimSpace(string(stdout))
-			if err := d.os.RemoveAll(gitHooksDir); err != nil {
-				return err.Error()
-			}
-			if err := d.os.MkdirAll(gitHooksDir); err != nil {
-				return err.Error()
-			}
-			hooks, err := d.os.ListFilesWithSuffix("githooks", "")
-			if err != nil {
-				return err.Error()
-			}
-			for _, hook := range hooks {
-				if err := d.os.Symlink(path.Join(cfg.workspace, hook), path.Join(gitHooksDir, path.Base(hook))); err != nil {
-					return err.Error()
-				}
 			}
 			return ""
 		},
@@ -966,4 +949,117 @@ func (d *dev) checkFileExistsUnderHomedir(expectedFile string) bool {
 		return false
 	}
 	return exists
+}
+
+// gitHooksPath is what doctor sets core.hooksPath to. Git resolves a relative
+// hooks path against the root of the worktree the hook runs in, so although
+// the setting is shared by all of the repo's worktrees, each one runs the hooks
+// checked out on its own branch, and deleting a worktree affects no other.
+const gitHooksPath = "githooks"
+
+// installGitHooks sets the repo's core.hooksPath to gitHooksPath, overriding
+// (with a warning) any other value, e.g. one from the user's global config,
+// and removes the .git/hooks symlinks that older versions of doctor installed.
+func (d *dev) installGitHooks(ctx context.Context) error {
+	hooksPath, err := d.getGitHooksPath(ctx)
+	if err != nil {
+		return err
+	}
+	if hooksPath != gitHooksPath {
+		if hooksPath != "" {
+			log.Printf("DOCTOR >> overriding core.hooksPath=%s with %s for this repo; hooks in %s will no longer run here",
+				hooksPath, gitHooksPath, hooksPath)
+		}
+		if _, err := d.gitOutput(ctx, "config", "--local", "core.hooksPath", gitHooksPath); err != nil {
+			return err
+		}
+		// A worktree-scoped or command-line value still takes precedence.
+		if hooksPath, err = d.getGitHooksPath(ctx); err != nil {
+			return err
+		}
+		if hooksPath != gitHooksPath {
+			return fmt.Errorf("core.hooksPath is still %s after setting it to %s for this repo, so the hooks in "+
+				"githooks/ won't run; `git config --show-origin --get-all core.hooksPath` shows where it is set",
+				hooksPath, gitHooksPath)
+		}
+	}
+	if err := d.removeLegacyGitHookSymlinks(ctx); err != nil {
+		return err
+	}
+	// Older doctors empty githooks/ while core.hooksPath points at it, and
+	// switching branches afterwards restores only the hooks that differ.
+	deleted, err := d.gitOutput(ctx, "ls-files", "--deleted", "--", gitHooksPath)
+	if err != nil {
+		return err
+	}
+	if deleted != "" {
+		return fmt.Errorf("hooks are missing from %[1]s/, so they won't run in this worktree (an older dev doctor "+
+			"deletes them while core.hooksPath is set); restore them with `git checkout -- %[1]s`", gitHooksPath)
+	}
+	return nil
+}
+
+// getGitHooksPath returns the effective core.hooksPath, or "" if it is unset.
+func (d *dev) getGitHooksPath(ctx context.Context) (string, error) {
+	return d.gitOutput(ctx, "config", "--default=", "--get", "core.hooksPath")
+}
+
+// gitOutput runs git and returns its trimmed stdout. Errors name the command
+// and carry the first line of git's stderr, which is otherwise dropped.
+func (d *dev) gitOutput(ctx context.Context, args ...string) (string, error) {
+	stdout, err := d.exec.CommandContextSilent(ctx, "git", args...)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if msg, _, _ := strings.Cut(strings.TrimSpace(string(exitErr.Stderr)), "\n"); msg != "" {
+				err = fmt.Errorf("%w: %s", err, msg)
+			}
+		}
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(stdout)), nil
+}
+
+// removeLegacyGitHookSymlinks removes the symlinks into some worktree's
+// githooks/ directory that older versions of doctor put in the repo's shared
+// hooks directory. Git ignores them while core.hooksPath is set, but they
+// dangle once that worktree is deleted.
+func (d *dev) removeLegacyGitHookSymlinks(ctx context.Context) error {
+	// Relative to the current directory when relative, as are d.os's paths.
+	commonDir, err := d.gitOutput(ctx, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	hooksDir := filepath.Join(commonDir, "hooks")
+	names, err := d.os.ReadDir(hooksDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, name := range names {
+		// ReadDir returns a single empty name for an empty directory.
+		if name == "" {
+			continue
+		}
+		hook := filepath.Join(hooksDir, name)
+		isLink, err := d.os.IsSymlink(hook)
+		if err != nil {
+			return err
+		}
+		if !isLink {
+			continue
+		}
+		target, err := d.os.Readlink(hook)
+		if err != nil {
+			return err
+		}
+		if filepath.Base(target) != name || filepath.Base(filepath.Dir(target)) != gitHooksPath {
+			continue
+		}
+		if err := d.os.Remove(hook); err != nil {
+			return err
+		}
+	}
+	return nil
 }
