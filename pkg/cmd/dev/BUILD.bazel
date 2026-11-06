@@ -48,6 +48,7 @@ go_test(
     size = "small",
     srcs = [
         "datadriven_test.go",
+        "doctor_test.go",
         "recorderdriven_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -57,6 +58,7 @@ go_test(
         "//pkg/cmd/dev/io/exec",
         "//pkg/cmd/dev/io/os",
         "//pkg/testutils/datapathutils",
+        "//pkg/testutils/skip",
         "@com_github_alessio_shellescape//:shellescape",
         "@com_github_cockroachdb_datadriven//:datadriven",
         "@com_github_google_shlex//:shlex",
