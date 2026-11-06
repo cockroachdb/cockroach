@@ -469,6 +469,9 @@ func (n *createFunctionNode) addUDFReferences(udfDesc *funcdesc.Mutable, params 
 	for id, updated := range n.planDeps {
 		backRefMutable := backRefMutables[id]
 		for _, dep := range updated.deps {
+			if err := checkIndexReferenceNotBeingReplaced(backRefMutable, dep.IndexID); err != nil {
+				return err
+			}
 			dep.ID = udfDesc.ID
 			dep.ByID = updated.desc.IsSequence()
 			backRefMutable.DependedOnBy = append(backRefMutable.DependedOnBy, dep)
