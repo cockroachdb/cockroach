@@ -7,6 +7,7 @@ package sql
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/server/telemetry"
@@ -23,6 +24,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgcode"
 	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgerror"
 	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgnotice"
+	"github.com/cockroachdb/cockroach/pkg/sql/schemachanger/scerrors"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/idxtype"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/sql/sqlerrors"
@@ -890,6 +892,43 @@ func (p *planner) disallowDroppingPrimaryIndexReferencedInUDFOrView(
 				return errors.WithDetail(err, sqlerrors.PrimaryIndexSwapDetail)
 			}
 		}
+	}
+	return nil
+}
+
+// checkIndexReferenceNotBeingReplaced returns an error if indexID will be
+// replaced by a pending legacy primary key change on tableDesc, whose swap
+// assigns new index IDs without updating back-references. The error is a
+// retryable ConcurrentSchemaChangeError if the change was queued by an earlier
+// transaction, and an unimplemented error if it was queued in this one.
+func checkIndexReferenceNotBeingReplaced(
+	tableDesc *tabledesc.Mutable, indexID descpb.IndexID,
+) error {
+	if indexID == 0 {
+		return nil
+	}
+	for _, m := range tableDesc.AllMutations() {
+		pkSwap := m.AsPrimaryKeySwap()
+		if pkSwap == nil {
+			continue
+		}
+		swap := pkSwap.PrimaryKeySwapDesc()
+		if swap.OldPrimaryIndexId != indexID && !slices.Contains(swap.OldIndexes, indexID) {
+			continue
+		}
+		// Mutations queued in this transaction have IDs at or above the committed
+		// descriptor's NextMutationID.
+		if m.MutationID() < tableDesc.ClusterVersion().NextMutationID {
+			return scerrors.ConcurrentSchemaChangeError(tableDesc)
+		}
+		idx, err := catalog.MustFindIndexByID(tableDesc, indexID)
+		if err != nil {
+			return errors.NewAssertionErrorWithWrappedErrf(err,
+				"index %d replaced by a primary key change", indexID)
+		}
+		return unimplemented.NewWithIssuef(124131,
+			"index %q of table %q is being replaced by a primary key change in the same transaction",
+			idx.GetName(), tableDesc.GetName())
 	}
 	return nil
 }

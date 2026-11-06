@@ -2213,6 +2213,170 @@ INSERT INTO t.test VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3);
 	}
 }
 
+// TestLegacyPrimaryKeyChangeConcurrentIndexReference tests that a view or
+// function naming an index that a concurrent legacy primary key change is
+// about to replace waits for the change and references the rebuilt index. A
+// reference to the replaced index ID would make the job that drops the old
+// index fail validation forever. The same-transaction case is covered by the
+// alter_primary_key logictest.
+func TestLegacyPrimaryKeyChangeConcurrentIndexReference(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	var blockBackfill atomic.Bool
+	// The blocked backfill sends a channel that it waits on until the test
+	// closes it.
+	backfillStarted := make(chan chan struct{})
+	createWaiting := make(chan struct{}, 1)
+	var params base.TestServerArgs
+	params.Knobs = base.TestingKnobs{
+		SQLSchemaChanger: &sql.SchemaChangerTestingKnobs{
+			RunBeforeBackfill: func() error {
+				if blockBackfill.CompareAndSwap(true, false) {
+					resume := make(chan struct{})
+					backfillStarted <- resume
+					<-resume
+				}
+				return nil
+			},
+		},
+		SQLDeclarativeSchemaChanger: &scexec.TestingKnobs{
+			BeforeWaitingForConcurrentSchemaChanges: func([]string) error {
+				select {
+				case createWaiting <- struct{}{}:
+				default:
+				}
+				return nil
+			},
+		},
+		JobsTestingKnobs: jobs.NewTestingKnobsWithShortIntervals(),
+	}
+	s, db, _ := serverutils.StartServer(t, params)
+	defer s.Stopper().Stop(ctx)
+	sqlDB := sqlutils.MakeSQLRunner(db)
+
+	const alterPK = `ALTER TABLE t DROP CONSTRAINT t_pkey, ADD CONSTRAINT t_pkey PRIMARY KEY (y)`
+
+	// setup creates database dbName containing table t, and returns a
+	// connection to it that uses the legacy schema changer. The connection is
+	// not closed because a statement stuck waiting on a wedged job never
+	// returns; server shutdown closes it.
+	setup := func(t *testing.T, dbName string) *gosql.Conn {
+		sqlDB.Exec(t, `CREATE DATABASE `+dbName)
+		sqlDB.Exec(t, `CREATE TABLE `+dbName+`.t (x INT PRIMARY KEY, y INT NOT NULL, z INT, INDEX i (z))
+WITH (schema_locked = false)`)
+		sqlDB.Exec(t, `INSERT INTO `+dbName+`.t VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3)`)
+		conn, err := db.Conn(ctx)
+		require.NoError(t, err)
+		_, err = conn.ExecContext(ctx, `SET use_declarative_schema_changer = 'off'`)
+		require.NoError(t, err)
+		_, err = conn.ExecContext(ctx, `USE `+dbName)
+		require.NoError(t, err)
+		return conn
+	}
+
+	// requireSchemaChangesSucceed fails the test if any schema change job on
+	// dbName, including the cleanup job that drops the replaced indexes, does
+	// not succeed.
+	requireSchemaChangesSucceed := func(t *testing.T, dbName string) {
+		if err := testutils.SucceedsWithinError(func() error {
+			rows := sqlDB.QueryStr(t, `
+SELECT job_id, status, description FROM crdb_internal.jobs
+WHERE job_type = 'SCHEMA CHANGE' AND status != 'succeeded'
+  AND description LIKE '%`+dbName+`%'`)
+			if len(rows) > 0 {
+				return errors.Newf("unfinished schema change jobs: %v", rows)
+			}
+			return nil
+		}, 30*time.Second); err != nil {
+			t.Logf("t.dependedOnBy: %v", sqlDB.QueryStr(t, `
+SELECT crdb_internal.pb_to_json('cockroach.sql.sqlbase.Descriptor', descriptor)->'table'->'dependedOnBy'
+FROM system.descriptor WHERE id = '`+dbName+`.t'::REGCLASS::INT`))
+			t.Fatalf("schema change jobs did not finish: %v", err)
+		}
+		sqlDB.CheckQueryResults(t, `SELECT count(*) FROM crdb_internal.invalid_objects`,
+			[][]string{{"0"}})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		create string
+		drop   string
+	}{
+		{
+			name:   "view on secondary index",
+			create: `CREATE VIEW v AS SELECT z FROM t@i`,
+			drop:   `DROP VIEW v`,
+		},
+		{
+			name:   "view on primary index",
+			create: `CREATE VIEW v AS SELECT y FROM t@t_pkey`,
+			drop:   `DROP VIEW v`,
+		},
+		{
+			name:   "function on secondary index",
+			create: `CREATE FUNCTION f() RETURNS INT LANGUAGE SQL AS $$ SELECT z FROM t@i LIMIT 1 $$`,
+			drop:   `DROP FUNCTION f`,
+		},
+	} {
+		// The create waits for the primary key change, then records a
+		// reference to the rebuilt index.
+		t.Run("concurrent "+tc.name, func(t *testing.T) {
+			dbName := "concurrent_" + strings.ReplaceAll(tc.name, " ", "_")
+			alterConn := setup(t, dbName)
+			createConn, err := db.Conn(ctx)
+			require.NoError(t, err)
+			defer func() { _ = createConn.Close() }()
+			for _, stmt := range []string{`SET use_declarative_schema_changer = 'off'`, `USE ` + dbName} {
+				_, err := createConn.ExecContext(ctx, stmt)
+				require.NoError(t, err)
+			}
+
+			blockBackfill.Store(true)
+			alterErr := make(chan error, 1)
+			go func() {
+				_, err := alterConn.ExecContext(ctx, alterPK)
+				alterErr <- err
+			}()
+			resume := <-backfillStarted
+			// Release the backfill even if the test fails while it is
+			// blocked, so that server shutdown does not hang.
+			var releaseOnce sync.Once
+			releaseBackfill := func() { releaseOnce.Do(func() { close(resume) }) }
+			defer releaseBackfill()
+
+			createErr := make(chan error, 1)
+			go func() {
+				_, err := createConn.ExecContext(ctx, tc.create)
+				createErr <- err
+			}()
+			// Release the backfill once the create is waiting, or once it
+			// has finished without waiting.
+			var createDone bool
+			select {
+			case <-createWaiting:
+			case err := <-createErr:
+				require.NoError(t, err)
+				createDone = true
+			}
+			releaseBackfill()
+			if !createDone {
+				require.NoError(t, <-createErr)
+			}
+
+			requireSchemaChangesSucceed(t, dbName)
+			require.NoError(t, <-alterErr)
+			require.False(t, createDone, "expected the create to wait for the primary key change")
+			// A declarative schema change on the table must not be blocked.
+			for _, stmt := range []string{`RESET use_declarative_schema_changer`, tc.drop} {
+				_, err := createConn.ExecContext(ctx, stmt)
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 // TestPrimaryKeyChangeWithPrecedingIndexCreation tests that a primary key change
 // successfully rewrites indexes that are being created while the primary key change starts.
 func TestPrimaryKeyChangeWithPrecedingIndexCreation(t *testing.T) {
