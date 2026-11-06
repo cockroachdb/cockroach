@@ -36,22 +36,22 @@
   latest: 25.1.10
   predecessor: "24.3"
 "25.2":
-  latest: 25.2.26
+  latest: 25.2.27
   predecessor: "25.1"
 "25.3":
   latest: 25.3.7
   predecessor: "25.2"
 "25.4":
-  latest: 25.4.19
+  latest: 25.4.20
   predecessor: "25.3"
 "26.1":
   latest: 26.1.8
   predecessor: "25.4"
 "26.2":
-  latest: 26.2.10
+  latest: 26.2.11
   predecessor: "26.1"
 "26.3":
-  latest: 26.3.4
+  latest: 26.3.5
   predecessor: "26.2"
 "26.4":
   latest: 26.4.0-rc.1
