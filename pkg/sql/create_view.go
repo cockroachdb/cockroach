@@ -315,6 +315,9 @@ func (n *createViewNode) startExec(params runParams) error {
 					newDesc.ID,
 				)
 				for _, dep := range updated.deps {
+					if err := checkIndexReferenceNotBeingReplaced(backRefMutable, dep.IndexID); err != nil {
+						return err
+					}
 					// The logical plan constructor merely registered the dependencies.
 					// It did not populate the "ID" field of TableDescriptor_Reference,
 					// because the ID of the newly created view descriptor was not

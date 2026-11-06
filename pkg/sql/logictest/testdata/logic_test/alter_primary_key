@@ -2066,3 +2066,81 @@ CREATE TABLE public.table_w0_66 (
 )
 
 subtest end
+
+# A legacy primary key change rebuilds indexes under new IDs without updating
+# back-references, so a view or function created in the same transaction must
+# not reference an index that the change replaces.
+subtest legacy_pk_change_same_txn_index_reference
+
+statement ok
+SET use_declarative_schema_changer = off
+
+statement ok
+SET autocommit_before_ddl = off
+
+statement ok
+CREATE TABLE t_12963 (x INT PRIMARY KEY, y INT NOT NULL, z INT, INDEX i (z), UNIQUE INDEX u (y, x)) WITH (schema_locked = false)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t_12963 DROP CONSTRAINT t_12963_pkey, ADD CONSTRAINT t_12963_pkey PRIMARY KEY (y)
+
+# References that the primary key change does not invalidate are allowed: no
+# index hint, or an index that the change keeps.
+statement ok
+CREATE VIEW v_12963_no_hint AS SELECT z FROM t_12963
+
+statement ok
+CREATE VIEW v_12963_kept AS SELECT y FROM t_12963@u
+
+statement error pgcode 0A000 index "i" of table "t_12963" is being replaced by a primary key change in the same transaction
+CREATE VIEW v_12963 AS SELECT z FROM t_12963@i
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t_12963 DROP CONSTRAINT t_12963_pkey, ADD CONSTRAINT t_12963_pkey PRIMARY KEY (y)
+
+statement error pgcode 0A000 index "t_12963_pkey" of table "t_12963" is being replaced by a primary key change in the same transaction
+CREATE VIEW v_12963 AS SELECT y FROM t_12963@t_12963_pkey
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t_12963 DROP CONSTRAINT t_12963_pkey, ADD CONSTRAINT t_12963_pkey PRIMARY KEY (y)
+
+statement error pgcode 0A000 index "i" of table "t_12963" is being replaced by a primary key change in the same transaction
+CREATE FUNCTION f_12963() RETURNS INT LANGUAGE SQL AS $$ SELECT z FROM t_12963@i LIMIT 1 $$
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t_12963 DROP CONSTRAINT t_12963_pkey, ADD CONSTRAINT t_12963_pkey PRIMARY KEY (y)
+
+statement error pgcode 0A000 index "t_12963_pkey" of table "t_12963" is being replaced by a primary key change in the same transaction
+CREATE FUNCTION f_12963() RETURNS INT LANGUAGE SQL AS $$ SELECT y FROM t_12963@t_12963_pkey LIMIT 1 $$
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET autocommit_before_ddl
+
+statement ok
+RESET use_declarative_schema_changer
+
+subtest end
