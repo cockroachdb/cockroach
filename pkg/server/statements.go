@@ -70,7 +70,7 @@ func (s *statusServer) Statements(
 			if err != nil {
 				return nil, err
 			}
-			if shouldRedact {
+			if shouldRedact && (s.knobs == nil || !s.knobs.DisableLocalActivityRedaction) {
 				redactStatementErrors(resp.Statements)
 			}
 			return resp, nil
