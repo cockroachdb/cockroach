@@ -419,6 +419,10 @@ func (r *Registry) String() string {
 // constants (orderedKeyMapMaxSize and maxNumTxns) are also respected by the
 // internal slices.
 //
+// Empty (redacted) keys are never combined. When the limit is reached among
+// them, the entries of first are kept and those of second are dropped; see
+// compareKeysForMerge.
+//
 // The returned representation has the same ordering guarantees as described for
 // contentionpb.SerializedRegistry.
 func MergeSerializedRegistries(
@@ -476,7 +480,7 @@ func MergeSerializedRegistries(
 			// so we will need to take from the first input.
 			cmp = -1
 		} else {
-			cmp = firstNKC[firstIdx].Key.Compare(secondNKC[secondIdx].Key)
+			cmp = compareKeysForMerge(firstNKC[firstIdx].Key, secondNKC[secondIdx].Key)
 		}
 		if cmp == 0 {
 			// The keys are the same, so we're merging the contention
@@ -551,7 +555,7 @@ func mergeIndexContentionEvents(
 			// will need to take from the first input.
 			cmp = -1
 		} else {
-			cmp = first.Events[firstIdx].Key.Compare(second.Events[secondIdx].Key)
+			cmp = compareKeysForMerge(first.Events[firstIdx].Key, second.Events[secondIdx].Key)
 		}
 		if cmp == 0 {
 			// The keys are the same, so we're merging the events from both
@@ -577,6 +581,32 @@ func mergeIndexContentionEvents(
 	// necessary, so we need to truncate if that's the case.
 	result.Events = result.Events[:resultIdx]
 	return result
+}
+
+// compareKeysForMerge compares two contended keys of serialized registries
+// that are being merged, where 0 means that their entries should be combined.
+//
+// An empty key is never equal to another key. The status server clears keys
+// for callers that must only see redacted activity, so in a merge of redacted
+// registries an empty key stands in for an unknown key, and two empty keys
+// most likely stand in for different keys. Treating the first as smaller
+// keeps both entries, so their transactions and counts are not attributed to
+// a single key.
+//
+// As a consequence, a merge takes every empty-key entry of first before any
+// empty-key entry of second, and when the merged entries exceed
+// orderedKeyMapMaxSize, it is the entries of second that are dropped. For
+// example, the status server folds the redacted registries of all nodes into
+// one, a node at a time, in the order in which the nodes respond. The nodes
+// that respond first can fill the limit, so the result can omit the entries of
+// the remaining nodes entirely, and which nodes those are can change from one
+// request to the next. The per-index counts and contention times still
+// include every node.
+func compareKeysForMerge(first, second roachpb.Key) int {
+	if len(first) == 0 && len(second) == 0 {
+		return -1
+	}
+	return first.Compare(second)
 }
 
 // mergeSingleKeyContention merges two lists of contention events that occurred

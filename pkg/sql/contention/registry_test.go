@@ -327,6 +327,76 @@ func TestSerializedRegistryInvariants(t *testing.T) {
 	}
 }
 
+// TestMergeSerializedRegistriesRedactedKeys verifies that merging serialized
+// registries whose keys have been redacted (cleared) keeps the entry of every
+// redacted key, rather than combining entries that most likely belong to
+// different keys. Equal non-empty keys are still combined.
+func TestMergeSerializedRegistriesRedactedKeys(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+
+	txnA, txnB, txnC, txnD, txnE, txnF, txnG :=
+		uuid.MakeV4(), uuid.MakeV4(), uuid.MakeV4(), uuid.MakeV4(), uuid.MakeV4(), uuid.MakeV4(), uuid.MakeV4()
+	txns := func(id uuid.UUID, count uint64) []contentionpb.SingleTxnContention {
+		return []contentionpb.SingleTxnContention{{TxnID: id, Count: count}}
+	}
+	key := roachpb.Key("k")
+
+	first := contentionpb.SerializedRegistry{
+		IndexContentionEvents: []contentionpb.IndexContentionEvents{{
+			TableID:                  1,
+			IndexID:                  1,
+			NumContentionEvents:      5,
+			CumulativeContentionTime: 5 * time.Second,
+			Events: []contentionpb.SingleKeyContention{
+				{Txns: txns(txnA, 2)},
+				{Txns: txns(txnB, 1)},
+				{Key: key, Txns: txns(txnF, 2)},
+			},
+		}},
+		NonSQLKeysContention: []contentionpb.SingleNonSQLKeyContention{
+			{NumContentionEvents: 1, CumulativeContentionTime: time.Second, Txns: txns(txnC, 1)},
+		},
+	}
+	second := contentionpb.SerializedRegistry{
+		IndexContentionEvents: []contentionpb.IndexContentionEvents{{
+			TableID:                  1,
+			IndexID:                  1,
+			NumContentionEvents:      2,
+			CumulativeContentionTime: 2 * time.Second,
+			Events: []contentionpb.SingleKeyContention{
+				{Txns: txns(txnD, 1)},
+				{Key: key, Txns: txns(txnG, 1)},
+			},
+		}},
+		NonSQLKeysContention: []contentionpb.SingleNonSQLKeyContention{
+			{NumContentionEvents: 2, CumulativeContentionTime: 2 * time.Second, Txns: txns(txnE, 2)},
+		},
+	}
+
+	expected := contentionpb.SerializedRegistry{
+		IndexContentionEvents: []contentionpb.IndexContentionEvents{{
+			TableID:                  1,
+			IndexID:                  1,
+			NumContentionEvents:      7,
+			CumulativeContentionTime: 7 * time.Second,
+			Events: []contentionpb.SingleKeyContention{
+				{Txns: txns(txnA, 2)},
+				{Txns: txns(txnB, 1)},
+				{Txns: txns(txnD, 1)},
+				{Key: key, Txns: []contentionpb.SingleTxnContention{
+					{TxnID: txnF, Count: 2},
+					{TxnID: txnG, Count: 1},
+				}},
+			},
+		}},
+		NonSQLKeysContention: []contentionpb.SingleNonSQLKeyContention{
+			{NumContentionEvents: 1, CumulativeContentionTime: time.Second, Txns: txns(txnC, 1)},
+			{NumContentionEvents: 2, CumulativeContentionTime: 2 * time.Second, Txns: txns(txnE, 2)},
+		},
+	}
+	require.Equal(t, expected, contention.MergeSerializedRegistries(first, second))
+}
+
 func addContentionEvent(r *contention.Registry, ev kvpb.ContentionEvent) {
 	r.AddContentionEvent(contentionpb.ExtendedContentionEvent{
 		BlockingEvent:  ev,
