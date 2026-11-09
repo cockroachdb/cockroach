@@ -511,6 +511,139 @@ func TestStatusAPIStatements(t *testing.T) {
 	testPath(fmt.Sprintf("statements?combined=true&start=%d", aggregatedTs+60), nil)
 }
 
+// TestStatusAPIStatementsRedactsLastError checks that /_status/statements
+// redacts the error text of failed statements, which can quote values read
+// from user tables, for callers whose privileges require redaction.
+func TestStatusAPIStatementsRedactsLastError(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	additionalTimeout := 0 * time.Second
+	if skip.Duress() {
+		additionalTimeout = additionalTimeoutUnderDuress
+	}
+
+	ctx := context.Background()
+	statsKnobs := sqlstats.CreateTestingKnobs()
+	statsKnobs.SynchronousSQLStats = true
+	srv := serverutils.StartServerOnly(t, base.TestServerArgs{
+		Knobs: base.TestingKnobs{SQLStatsKnobs: statsKnobs},
+	})
+	defer srv.Stopper().Stop(ctx)
+	s := srv.ApplicationLayer()
+	sqlDB := sqlutils.MakeSQLRunner(s.SQLConn(t))
+
+	// The endpoint reads only in-memory statistics, which a flush drains.
+	sqlDB.Exec(t, "SET CLUSTER SETTING sql.stats.flush.enabled = false")
+
+	// The failing statement casts a value read from the table: casting a
+	// constant fails during planning, before the statement is recorded.
+	const canary = "canary_0000beef"
+	const failingQuery = "SELECT k::INT8 FROM errtext"
+	const succeedingQuery = "SELECT k FROM errtext"
+	sqlDB.Exec(t, "CREATE TABLE errtext (k STRING PRIMARY KEY)")
+	sqlDB.Exec(t, "INSERT INTO errtext VALUES ($1)", canary)
+	sqlDB.ExpectErr(t, fmt.Sprintf(`could not parse "%s" as type int`, canary), failingQuery)
+	sqlDB.Exec(t, succeedingQuery)
+
+	// The first request as each test user creates that user. The non-admin
+	// user has no privileges yet, so its request fails.
+	_ = srvtestutils.GetStatusJSONProtoWithAdminOption(
+		s, "statements", &serverpb.StatementsResponse{}, true, /* isAdmin */
+	)
+	_ = srvtestutils.GetStatusJSONProtoWithAdminOption(
+		s, "statements", &serverpb.StatementsResponse{}, false, /* isAdmin */
+	)
+
+	nonAdminUser := apiconstants.TestingUserNameNoAdmin().Normalized()
+	const redactedRole = "viewactivityredacted_role"
+	sqlDB.Exec(t, fmt.Sprintf("CREATE ROLE %s", redactedRole))
+	sqlDB.Exec(t, fmt.Sprintf("GRANT SYSTEM VIEWACTIVITYREDACTED TO %s", redactedRole))
+
+	tcs := []struct {
+		name    string
+		isAdmin bool
+		// grant and revoke are formatted with the non-admin user's name.
+		grant            string
+		revoke           string
+		expectedRedacted bool
+	}{
+		{name: "admin is not redacted", isAdmin: true},
+		{
+			name:   "viewactivity role option is not redacted",
+			grant:  "ALTER USER %s VIEWACTIVITY",
+			revoke: "ALTER USER %s NOVIEWACTIVITY",
+		},
+		{
+			name:   "viewactivity system privilege is not redacted",
+			grant:  "GRANT SYSTEM VIEWACTIVITY TO %s",
+			revoke: "REVOKE SYSTEM VIEWACTIVITY FROM %s",
+		},
+		{
+			name:             "viewactivityredacted role option is redacted",
+			grant:            "ALTER USER %s VIEWACTIVITYREDACTED",
+			revoke:           "ALTER USER %s NOVIEWACTIVITYREDACTED",
+			expectedRedacted: true,
+		},
+		{
+			name:             "viewactivityredacted system privilege is redacted",
+			grant:            "GRANT SYSTEM VIEWACTIVITYREDACTED TO %s",
+			revoke:           "REVOKE SYSTEM VIEWACTIVITYREDACTED FROM %s",
+			expectedRedacted: true,
+		},
+		{
+			name:             "viewactivityredacted inherited through a role is redacted",
+			grant:            "GRANT " + redactedRole + " TO %s",
+			revoke:           "REVOKE " + redactedRole + " FROM %s",
+			expectedRedacted: true,
+		},
+		{
+			name:             "viewactivityredacted takes precedence over viewactivity",
+			grant:            "GRANT SYSTEM VIEWACTIVITY, VIEWACTIVITYREDACTED TO %s",
+			revoke:           "REVOKE SYSTEM VIEWACTIVITY, VIEWACTIVITYREDACTED FROM %s",
+			expectedRedacted: true,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.grant != "" {
+				sqlDB.Exec(t, fmt.Sprintf(tc.grant, nonAdminUser))
+			}
+			if tc.revoke != "" {
+				defer sqlDB.Exec(t, fmt.Sprintf(tc.revoke, nonAdminUser))
+			}
+
+			for _, path := range []string{"statements", "statements?node_id=local"} {
+				t.Run(path, func(t *testing.T) {
+					var resp serverpb.StatementsResponse
+					require.NoError(t, srvtestutils.GetStatusJSONProtoWithAdminAndTimeoutOption(
+						s, path, &resp, tc.isAdmin, additionalTimeout,
+					))
+					lastErrs := make(map[string]string)
+					for _, stmt := range resp.Statements {
+						lastErrs[stmt.Key.KeyData.Query] = stmt.Stats.SensitiveInfo.LastErr
+					}
+
+					failingErr, ok := lastErrs[failingQuery]
+					require.True(t, ok, "%q missing from response", failingQuery)
+					if tc.expectedRedacted {
+						require.Equal(t, "<redacted>", failingErr)
+					} else {
+						require.Contains(t, failingErr, canary)
+					}
+
+					// A statement that never failed has no error to redact, and must
+					// not be reported as having one.
+					succeedingErr, ok := lastErrs[succeedingQuery]
+					require.True(t, ok, "%q missing from response", succeedingQuery)
+					require.Empty(t, succeedingErr)
+				})
+			}
+		})
+	}
+}
+
 type testStatement struct {
 	query                  string
 	fingerprintID          appstatspb.StmtFingerprintID
