@@ -11,6 +11,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/server/authserver"
 	"github.com/cockroachdb/cockroach/pkg/server/serverpb"
+	"github.com/cockroachdb/cockroach/pkg/server/srverrors"
 	"github.com/cockroachdb/cockroach/pkg/sql/appstatspb"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/catconstants"
 	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
@@ -35,6 +36,10 @@ func (s *statusServer) Statements(
 	if err := s.privilegeChecker.RequireViewActivityOrViewActivityRedactedPermission(ctx); err != nil {
 		return nil, err
 	}
+	shouldRedact, err := s.privilegeChecker.ShouldRedactActivity(ctx)
+	if err != nil {
+		return nil, srverrors.ServerError(ctx, err)
+	}
 
 	if s.serverIterator.getID() == 0 {
 		return nil, status.Errorf(codes.Unavailable, "nodeID not set")
@@ -57,17 +62,33 @@ func (s *statusServer) Statements(
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
 		if local {
-			return statementsLocal(
+			resp, err := statementsLocal(
 				ctx,
 				roachpb.NodeID(s.serverIterator.getID()),
 				s.sqlServer,
 				req.FetchMode)
+			if err != nil {
+				return nil, err
+			}
+			if shouldRedact {
+				redactStatementErrors(resp.Statements)
+			}
+			return resp, nil
 		}
 		status, err := s.dialNode(ctx, requestedNodeID)
 		if err != nil {
 			return nil, err
 		}
-		return status.Statements(ctx, localReq)
+		resp, err := status.Statements(ctx, localReq)
+		if err != nil {
+			return nil, err
+		}
+		// The remote node redacts its response itself, unless it runs an older
+		// binary in a mixed-version cluster, so redact here as well.
+		if shouldRedact {
+			redactStatementErrors(resp.Statements)
+		}
+		return resp, nil
 	}
 
 	nodeStatement := func(ctx context.Context, status serverpb.RPCStatusClient, _ roachpb.NodeID) (interface{}, error) {
@@ -92,8 +113,24 @@ func (s *statusServer) Statements(
 	); err != nil {
 		return nil, err
 	}
+	// See the comment on the single-node case above.
+	if shouldRedact {
+		redactStatementErrors(response.Statements)
+	}
 
 	return response, nil
+}
+
+// redactStatementErrors replaces the error text of failed statements, which
+// can quote values read from user tables, in place. Unlike
+// SensitiveInfo.GetScrubbedCopy, it keeps the plan, as
+// crdb_internal.node_statement_statistics does.
+func redactStatementErrors(stmts []serverpb.StatementsResponse_CollectedStatementStatistics) {
+	for i := range stmts {
+		if stmts[i].Stats.SensitiveInfo.LastErr != "" {
+			stmts[i].Stats.SensitiveInfo.LastErr = "<redacted>"
+		}
+	}
 }
 
 func statementsLocal(
