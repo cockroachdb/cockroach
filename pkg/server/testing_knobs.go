@@ -134,6 +134,12 @@ type TestingKnobs struct {
 	// invoked by the dialNode method of server.serverIterator.
 	DialNodeCallback func(ctx context.Context, nodeID roachpb.NodeID) error
 
+	// DisableLocalActivityRedaction makes the Statements RPC return the
+	// statement statistics this node collected without redacting them for
+	// callers with VIEWACTIVITYREDACTED, as a node running an older binary
+	// would. Gateways still redact what they collect from other nodes.
+	DisableLocalActivityRedaction bool
+
 	// DisableSettingsWatcher disables the watcher that monitors updates
 	// to system.settings.
 	DisableSettingsWatcher bool

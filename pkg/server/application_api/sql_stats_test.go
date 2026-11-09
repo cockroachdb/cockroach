@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/base"
+	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/security/username"
 	"github.com/cockroachdb/cockroach/pkg/server"
 	"github.com/cockroachdb/cockroach/pkg/server/apiconstants"
@@ -38,6 +39,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
+	"github.com/cockroachdb/errors"
 	"github.com/kr/pretty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -644,6 +646,100 @@ func TestStatusAPIStatementsRedactsLastError(t *testing.T) {
 					require.Empty(t, succeedingErr)
 				})
 			}
+		})
+	}
+}
+
+// TestStatusAPIStatementsGatewayRedactsOlderNodes checks that the gateway of a
+// /_status/statements request redacts statement errors that another node
+// returns unredacted, as a node running an older binary in a mixed-version
+// cluster does.
+func TestStatusAPIStatementsGatewayRedactsOlderNodes(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	additionalTimeout := additionalTimeoutForSQLStats
+	if skip.Duress() {
+		additionalTimeout = additionalTimeoutUnderDuress
+	}
+
+	ctx := context.Background()
+	serverArgs := func(serverKnobs base.ModuleTestingKnobs) base.TestServerArgs {
+		statsKnobs := sqlstats.CreateTestingKnobs()
+		statsKnobs.SynchronousSQLStats = true
+		return base.TestServerArgs{
+			Knobs: base.TestingKnobs{SQLStatsKnobs: statsKnobs, Server: serverKnobs},
+		}
+	}
+	testCluster := serverutils.StartCluster(t, 2, base.TestClusterArgs{
+		ServerArgsPerNode: map[int]base.TestServerArgs{
+			0: serverArgs(nil),
+			1: serverArgs(&server.TestingKnobs{DisableLocalActivityRedaction: true}),
+		},
+	})
+	defer testCluster.Stopper().Stop(ctx)
+	gateway := testCluster.Server(0).ApplicationLayer()
+	olderNode := testCluster.Server(1).ApplicationLayer()
+	sqlDB := sqlutils.MakeSQLRunner(gateway.SQLConn(t))
+
+	// The endpoint reads only in-memory statistics, which a flush drains.
+	sqlDB.Exec(t, "SET CLUSTER SETTING sql.stats.flush.enabled = false")
+
+	// Only the older node runs the failing statement, so only its statistics
+	// hold the error.
+	const canary = "canary_0000beef"
+	const failingQuery = "SELECT k::INT8 FROM errtext"
+	sqlDB.Exec(t, "CREATE TABLE errtext (k STRING PRIMARY KEY)")
+	sqlDB.Exec(t, "INSERT INTO errtext VALUES ($1)", canary)
+	sqlutils.MakeSQLRunner(olderNode.SQLConn(t)).ExpectErr(
+		t, fmt.Sprintf(`could not parse "%s" as type int`, canary), failingQuery,
+	)
+
+	// The first request creates the non-admin user, who has no privileges yet.
+	_ = srvtestutils.GetStatusJSONProtoWithAdminOption(
+		gateway, "statements", &serverpb.StatementsResponse{}, false, /* isAdmin */
+	)
+	nonAdminUser := apiconstants.TestingUserNameNoAdmin().Normalized()
+	sqlDB.Exec(t, fmt.Sprintf("GRANT SYSTEM VIEWACTIVITYREDACTED TO %s", nonAdminUser))
+
+	olderNodeID := roachpb.NodeID(olderNode.SQLInstanceID())
+	findLastErr := func(resp *serverpb.StatementsResponse) (string, error) {
+		for _, stmt := range resp.Statements {
+			if stmt.Key.NodeID == olderNodeID && stmt.Key.KeyData.Query == failingQuery {
+				return stmt.Stats.SensitiveInfo.LastErr, nil
+			}
+		}
+		return "", errors.Newf("%q from n%d missing from response", failingQuery, olderNodeID)
+	}
+
+	// Asked directly, the older node returns the error unredacted to the
+	// redacted user. Retry until the older node sees the grant.
+	userCtx := authserver.ForwardHTTPAuthInfoToRPCCalls(
+		authserver.ContextWithHTTPAuthInfo(ctx, nonAdminUser, 1 /* sessionID */), nil, /* r */
+	)
+	olderNodeStatus := olderNode.GetStatusClient(t)
+	testutils.SucceedsSoon(t, func() error {
+		resp, err := olderNodeStatus.Statements(userCtx, &serverpb.StatementsRequest{NodeID: "local"})
+		if err != nil {
+			return err
+		}
+		lastErr, err := findLastErr(resp)
+		if err != nil {
+			return err
+		}
+		require.Contains(t, lastErr, canary)
+		return nil
+	})
+
+	for _, path := range []string{"statements", fmt.Sprintf("statements?node_id=%d", olderNodeID)} {
+		t.Run(path, func(t *testing.T) {
+			var resp serverpb.StatementsResponse
+			require.NoError(t, srvtestutils.GetStatusJSONProtoWithAdminAndTimeoutOption(
+				gateway, path, &resp, false /* isAdmin */, additionalTimeout,
+			))
+			lastErr, err := findLastErr(&resp)
+			require.NoError(t, err)
+			require.Equal(t, "<redacted>", lastErr)
 		})
 	}
 }
