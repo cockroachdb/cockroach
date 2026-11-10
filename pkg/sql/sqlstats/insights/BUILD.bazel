@@ -48,6 +48,7 @@ go_test(
         "insights_test.go",
         "registry_test.go",
         "store_test.go",
+        "util_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":insights"],
@@ -64,6 +65,7 @@ go_test(
         "//pkg/util/stop",
         "//pkg/util/uint128",
         "//pkg/util/uuid",
+        "@com_github_cockroachdb_redact//:redact",
         "@com_github_stretchr_testify//require",
     ],
 )
