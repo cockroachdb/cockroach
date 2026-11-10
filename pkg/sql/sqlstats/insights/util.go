@@ -17,8 +17,10 @@ import (
 
 func makeTxnInsight(value *sqlstats.RecordedTxnStats) *insightspb.Transaction {
 	var retryReason string
+	var retryReasonRedactable redact.RedactableString
 	if value.AutoRetryReason != nil {
-		retryReason = value.AutoRetryReason.Error()
+		retryReasonRedactable = redact.Sprint(value.AutoRetryReason)
+		retryReason = retryReasonRedactable.StripMarkers()
 	}
 
 	var cpuSQLNanos int64
@@ -47,23 +49,24 @@ func makeTxnInsight(value *sqlstats.RecordedTxnStats) *insightspb.Transaction {
 	}
 
 	insight := &insightspb.Transaction{
-		ID:              value.TransactionID,
-		FingerprintID:   value.FingerprintID,
-		UserPriority:    value.Priority.String(),
-		ImplicitTxn:     value.ImplicitTxn,
-		Contention:      &value.ExecStats.ContentionTime,
-		StartTime:       value.StartTime,
-		EndTime:         value.EndTime,
-		User:            value.UserNormalized,
-		ApplicationName: value.Application,
-		RowsRead:        value.RowsRead,
-		RowsWritten:     value.RowsWritten,
-		RetryCount:      value.RetryCount,
-		AutoRetryReason: retryReason,
-		CPUSQLNanos:     cpuSQLNanos,
-		LastErrorCode:   errorCode,
-		LastErrorMsg:    errorMsg,
-		Status:          status,
+		ID:                        value.TransactionID,
+		FingerprintID:             value.FingerprintID,
+		UserPriority:              value.Priority.String(),
+		ImplicitTxn:               value.ImplicitTxn,
+		Contention:                &value.ExecStats.ContentionTime,
+		StartTime:                 value.StartTime,
+		EndTime:                   value.EndTime,
+		User:                      value.UserNormalized,
+		ApplicationName:           value.Application,
+		RowsRead:                  value.RowsRead,
+		RowsWritten:               value.RowsWritten,
+		RetryCount:                value.RetryCount,
+		AutoRetryReason:           retryReason,
+		AutoRetryReasonRedactable: retryReasonRedactable,
+		CPUSQLNanos:               cpuSQLNanos,
+		LastErrorCode:             errorCode,
+		LastErrorMsg:              errorMsg,
+		Status:                    status,
 	}
 
 	return insight
@@ -71,8 +74,10 @@ func makeTxnInsight(value *sqlstats.RecordedTxnStats) *insightspb.Transaction {
 
 func makeStmtInsight(value *sqlstats.RecordedStmtStats) *insightspb.Statement {
 	var autoRetryReason string
+	var autoRetryReasonRedactable redact.RedactableString
 	if value.AutoRetryReason != nil {
-		autoRetryReason = value.AutoRetryReason.Error()
+		autoRetryReasonRedactable = redact.Sprint(value.AutoRetryReason)
+		autoRetryReason = autoRetryReasonRedactable.StripMarkers()
 	}
 
 	var contention *time.Duration
@@ -97,28 +102,29 @@ func makeStmtInsight(value *sqlstats.RecordedStmtStats) *insightspb.Statement {
 	}
 
 	insight := &insightspb.Statement{
-		ID:                   value.StatementID,
-		FingerprintID:        value.FingerprintID,
-		LatencyInSeconds:     value.ServiceLatencySec,
-		Query:                value.Query,
-		Status:               getInsightStatus(value.StatementError),
-		StartTime:            value.StartTime,
-		EndTime:              value.EndTime,
-		FullScan:             value.FullScan,
-		PlanGist:             value.PlanGist,
-		Retries:              int64(value.AutoRetryCount),
-		AutoRetryReason:      autoRetryReason,
-		RowsRead:             value.RowsRead,
-		RowsWritten:          value.RowsWritten,
-		Nodes:                value.Nodes,
-		KVNodeIDs:            value.KVNodeIDs,
-		Contention:           contention,
-		IndexRecommendations: value.IndexRecommendations,
-		Database:             value.Database,
-		CPUSQLNanos:          cpuSQLNanos,
-		ErrorCode:            errorCode,
-		ErrorMsg:             errorMsg,
-		QueryTags:            toSqlCommentTags(value.QueryTags),
+		ID:                        value.StatementID,
+		FingerprintID:             value.FingerprintID,
+		LatencyInSeconds:          value.ServiceLatencySec,
+		Query:                     value.Query,
+		Status:                    getInsightStatus(value.StatementError),
+		StartTime:                 value.StartTime,
+		EndTime:                   value.EndTime,
+		FullScan:                  value.FullScan,
+		PlanGist:                  value.PlanGist,
+		Retries:                   int64(value.AutoRetryCount),
+		AutoRetryReason:           autoRetryReason,
+		AutoRetryReasonRedactable: autoRetryReasonRedactable,
+		RowsRead:                  value.RowsRead,
+		RowsWritten:               value.RowsWritten,
+		Nodes:                     value.Nodes,
+		KVNodeIDs:                 value.KVNodeIDs,
+		Contention:                contention,
+		IndexRecommendations:      value.IndexRecommendations,
+		Database:                  value.Database,
+		CPUSQLNanos:               cpuSQLNanos,
+		ErrorCode:                 errorCode,
+		ErrorMsg:                  errorMsg,
+		QueryTags:                 toSqlCommentTags(value.QueryTags),
 	}
 
 	return insight
