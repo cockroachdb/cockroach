@@ -78,7 +78,17 @@ message Transaction {
   int64 rows_read = 10;
   int64 rows_written = 11;
   int64 retry_count = 12;
+  // auto_retry_reason is auto_retry_reason_redactable without redaction
+  // markers. It stays filled because pre-27.1 gateways read only this field
+  // over ListExecutionInsights in mixed-version clusters.
+  // TODO(utxa): remove once MinSupported >= V27_1, along with the marker-free
+  // fallback in retryReasonDatums.
   string auto_retry_reason = 13;
+  // auto_retry_reason_redactable is the error behind the transaction's most
+  // recent automatic retry. It can quote KV keys, whose encoded values are
+  // customer data, so it carries redaction markers for readers that must
+  // redact it.
+  string auto_retry_reason_redactable = 28 [(gogoproto.nullable) = false, (gogoproto.customtype) = "github.com/cockroachdb/redact.RedactableString"];
   repeated Problem problems = 14;
   repeated Cause causes = 15;
   repeated bytes stmt_execution_ids = 16 [ (gogoproto.customname) = "StmtExecutionIDs",
@@ -90,7 +100,11 @@ message Transaction {
   string last_error_msg = 20 [(gogoproto.nullable) = false, (gogoproto.customtype) = "github.com/cockroachdb/redact.RedactableString"];
   Status status = 19;
 
-  // Next ID: 21.
+  // Fields 21 to 27 are taken by newer releases. Reserving them keeps a field
+  // added here from colliding with theirs in a mixed-version cluster.
+  reserved 21 to 27;
+
+  // Next ID: 29.
 }
 
 message Statement {
@@ -117,7 +131,17 @@ message Statement {
   int64 rows_read = 13;
   int64 rows_written = 14;
   int64 retries = 15;
+  // auto_retry_reason is auto_retry_reason_redactable without redaction
+  // markers. It stays filled because pre-27.1 gateways read only this field
+  // over ListExecutionInsights in mixed-version clusters.
+  // TODO(utxa): remove once MinSupported >= V27_1, along with the marker-free
+  // fallback in retryReasonDatums.
   string auto_retry_reason = 16;
+  // auto_retry_reason_redactable is the error behind the statement's most
+  // recent automatic retry. It can quote KV keys, whose encoded values are
+  // customer data, so it carries redaction markers for readers that must
+  // redact it.
+  string auto_retry_reason_redactable = 35 [(gogoproto.nullable) = false, (gogoproto.customtype) = "github.com/cockroachdb/redact.RedactableString"];
   // Nodes is the ordered list of nodes ids on which the statement was executed.
   repeated int64 nodes = 17;
   google.protobuf.Duration contention = 18 [(gogoproto.stdduration) = true];
@@ -138,6 +162,12 @@ message Statement {
   // provide observability into the state of the client-side application at the
   // time of execution.
   repeated QueryTag query_tags = 27;
+
+  // Fields 28 to 34 are taken by newer releases. Reserving them keeps a field
+  // added here from colliding with theirs in a mixed-version cluster.
+  reserved 28 to 34;
+
+  // Next ID: 36.
 }
 
 

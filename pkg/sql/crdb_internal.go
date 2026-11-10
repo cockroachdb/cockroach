@@ -8381,7 +8381,8 @@ CREATE TABLE crdb_internal.%s (
   cpu_sql_nanos              INT8,
   last_error_code            STRING,
   last_error_redactable      STRING,
-  status                     STRING NOT NULL
+  status                     STRING NOT NULL,
+  last_retry_reason_redactable STRING
 )`
 
 var crdbInternalClusterTxnExecutionInsightsTable = virtualSchemaTable{
@@ -8398,6 +8399,34 @@ var crdbInternalNodeTxnExecutionInsightsTable = virtualSchemaTable{
 	populate: func(ctx context.Context, p *planner, db catalog.DatabaseDescriptor, addRow func(...tree.Datum) error) (err error) {
 		return populateTxnExecutionInsights(ctx, p, addRow, &serverpb.ListExecutionInsightsRequest{NodeID: "local"})
 	},
+}
+
+// retryReasonDatums returns the last_retry_reason and
+// last_retry_reason_redactable columns of an execution insight, given the
+// insight's retry reason with redaction markers, the same reason without them,
+// and whether the viewer must see it redacted.
+func retryReasonDatums(
+	redactable redact.RedactableString, markerFree string, shouldRedact bool,
+) (reason, reasonRedactable tree.Datum) {
+	if redactable == "" && markerFree == "" {
+		return tree.DNull, tree.DNull
+	}
+	if redactable == "" {
+		// The insight comes from a pre-27.1 node, which records only the
+		// marker-free reason. Nothing can tell its safe parts from its unsafe
+		// ones, so redacted viewers get NULL, and the redactable column stays
+		// NULL for everyone lest consumers that trust its markers treat the
+		// whole text as safe.
+		if shouldRedact {
+			return tree.DNull, tree.DNull
+		}
+		return tree.NewDString(markerFree), tree.DNull
+	}
+	if shouldRedact {
+		redacted := tree.NewDString(string(redactable.Redact()))
+		return redacted, redacted
+	}
+	return tree.NewDString(redactable.StripMarkers()), tree.NewDString(string(redactable))
 }
 
 func populateTxnExecutionInsights(
@@ -8487,10 +8516,10 @@ func populateTxnExecutionInsights(
 			return err
 		}
 
-		autoRetryReason := tree.DNull
-		if insight.Transaction.AutoRetryReason != "" {
-			autoRetryReason = tree.NewDString(insight.Transaction.AutoRetryReason)
-		}
+		autoRetryReason, autoRetryReasonRedactable := retryReasonDatums(
+			insight.Transaction.AutoRetryReasonRedactable, insight.Transaction.AutoRetryReason,
+			shouldRedactError,
+		)
 
 		contentionTime := tree.DNull
 		if insight.Transaction.Contention != nil {
@@ -8530,6 +8559,7 @@ func populateTxnExecutionInsights(
 			errorCode,
 			errorMsg,
 			tree.NewDString(insight.Transaction.Status.String()),
+			autoRetryReasonRedactable,
 		))
 
 		if err != nil {
@@ -8572,7 +8602,8 @@ CREATE TABLE crdb_internal.%s (
 	cpu_sql_nanos              INT8,
 	error_code                 STRING,
 	last_error_redactable      STRING,
-	query_tags                 JSONB
+	query_tags                 JSONB,
+	last_retry_reason_redactable STRING
 )`
 
 var crdbInternalClusterExecutionInsightsTable = virtualSchemaTable{
@@ -8668,10 +8699,9 @@ func populateStmtInsights(
 				}
 			}
 
-			autoRetryReason := tree.DNull
-			if s.AutoRetryReason != "" {
-				autoRetryReason = tree.NewDString(s.AutoRetryReason)
-			}
+			autoRetryReason, autoRetryReasonRedactable := retryReasonDatums(
+				s.AutoRetryReasonRedactable, s.AutoRetryReason, shouldRedactError,
+			)
 
 			contentionTime := tree.DNull
 			if s.Contention != nil {
@@ -8751,6 +8781,7 @@ func populateStmtInsights(
 				errorCode,
 				errorMsg,
 				tree.NewDJSON(commentsJson),
+				autoRetryReasonRedactable,
 			))
 		}
 	}
