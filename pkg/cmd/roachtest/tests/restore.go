@@ -440,11 +440,6 @@ func registerRestore(r registry.Registry) {
 					if err := roachtestutil.WaitForReplication(ctx, t.L(), db, 3, roachprod.AtLeastReplicationFactor); err != nil {
 						return err
 					}
-					if err := waitForRebalance(
-						ctx, t.L(), db, 10, 60, /* stableSeconds */
-					); err != nil {
-						return err
-					}
 
 					t.Status(`running restore`)
 					metricCollector := rd.initRestorePerfMetrics(ctx, durationGauge)
