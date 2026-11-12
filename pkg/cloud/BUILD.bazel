@@ -55,6 +55,7 @@ go_test(
     embed = [":cloud"],
     deps = [
         "//pkg/cloud/cloudpb",
+        "//pkg/settings/cluster",
         "//pkg/testutils",
         "//pkg/util/ioctx",
         "//pkg/util/log",

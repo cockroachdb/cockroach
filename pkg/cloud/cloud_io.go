@@ -80,6 +80,16 @@ var retryConnectionTimedOut = settings.RegisterBoolSetting(
 	false,
 )
 
+// ReadStallTimeout is a cluster setting that bounds how long a cloud storage
+// read may wait for data. See ReadStallResumingReaderOpener.
+var ReadStallTimeout = settings.RegisterDurationSetting(
+	settings.ApplicationLevel,
+	"cloudstorage.read_stall.timeout",
+	"how long a read from cloud storage may wait for data before it is retried; 0 disables",
+	0,
+	settings.DurationWithMinimumOrZeroDisable(time.Second),
+)
+
 // HTTPRetryOptions defines the tunable settings which control the retry of HTTP
 // operations.
 var HTTPRetryOptions = retry.Options{
@@ -226,7 +236,7 @@ func ResumingReaderRetryOnErrFnForSettings(
 	ctx context.Context, st *cluster.Settings,
 ) func(error) bool {
 	return func(err error) bool {
-		if IsResumableHTTPError(err) {
+		if IsResumableHTTPError(err) || errors.Is(err, errReadStalled) {
 			return true
 		}
 
@@ -384,6 +394,76 @@ func (r *ResumingReader) Close(ctx context.Context) error {
 	err := r.Reader.Close()
 	r.ReaderSpan.Finish()
 	r.Reader = nil
+	return err
+}
+
+// errReadStalled marks the errors of reads cut off by
+// openWithReadStallTimeout.
+var errReadStalled = errors.New("read stalled")
+
+// ReadStallResumingReaderOpener wraps opener so that it can be passed as the
+// opener to NewResumingReader. A Read of a body it opens that blocks for longer
+// than ReadStallTimeout fails with an error that
+// ResumingReaderRetryOnErrFnForSettings resumes from.
+func ReadStallResumingReaderOpener(st *cluster.Settings, opener ReaderOpenerAt) ReaderOpenerAt {
+	return func(ctx context.Context, pos int64) (io.ReadCloser, int64, error) {
+		return openWithReadStallTimeout(ctx, ReadStallTimeout.Get(&st.SV), opener, pos)
+	}
+}
+
+// openWithReadStallTimeout calls opener with a context that is cancelled if a
+// Read of the body it returns blocks for longer than timeout. The open itself
+// isn't bounded, and time between Reads doesn't count, so a caller may leave
+// long gaps between reads of one body. An error caused by the timeout is
+// replaced by one that matches errReadStalled. A timeout of zero returns
+// opener's body as is.
+func openWithReadStallTimeout(
+	ctx context.Context, timeout time.Duration, opener ReaderOpenerAt, pos int64,
+) (io.ReadCloser, int64, error) {
+	if timeout <= 0 {
+		return opener(ctx, pos)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	body, size, err := opener(ctx, pos)
+	if err != nil {
+		cancel(nil)
+		return nil, 0, err
+	}
+	timer := time.AfterFunc(timeout, func() { cancel(errReadStalled) })
+	timer.Stop()
+	return &stallTimeoutReader{
+		ctx: ctx, cancel: cancel, timer: timer, timeout: timeout, body: body,
+	}, size, nil
+}
+
+// stallTimeoutReader is the body returned by openWithReadStallTimeout. timer
+// runs only during each Read of body, and cancels ctx, the context body was
+// opened with, when it fires.
+type stallTimeoutReader struct {
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	timer   *time.Timer
+	timeout time.Duration
+	body    io.ReadCloser
+}
+
+func (r *stallTimeoutReader) Read(p []byte) (int, error) {
+	r.timer.Reset(r.timeout)
+	n, err := r.body.Read(p)
+	r.timer.Stop()
+	if err != nil && err != io.EOF && errors.Is(context.Cause(r.ctx), errReadStalled) {
+		// The body's error is usually the cancelled context. Keep it out of the
+		// chain so that callers don't take a stall for their own cancellation.
+		err = errors.WithSecondaryError(errors.Wrapf(errReadStalled, "no data within %s (%s)",
+			r.timeout, ReadStallTimeout.Name()), err)
+	}
+	return n, err
+}
+
+func (r *stallTimeoutReader) Close() error {
+	err := r.body.Close()
+	r.timer.Stop()
+	r.cancel(nil)
 	return err
 }
 

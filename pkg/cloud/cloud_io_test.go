@@ -12,7 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/cockroachdb/cockroach/pkg/settings/cluster"
 	"github.com/cockroachdb/cockroach/pkg/util/ioctx"
 	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/require"
@@ -252,4 +254,211 @@ func (p *nErrorsProducer) maybeProduceErr() error {
 		return errors.Wrapf(p.err, "produced test error %d out of %d", p.attempts, p.numErrors)
 	}
 	return nil
+}
+
+// stallingReaderFactory opens readers over data. Each open takes openDelay.
+// While stallReads is positive, each opened reader returns bytesBeforeStall
+// bytes, one per Read, and then blocks on its next Read until its context is
+// done. Like an HTTP body, a reader fails every Read once its context is done.
+type stallingReaderFactory struct {
+	data             string
+	openDelay        time.Duration
+	stallReads       int
+	bytesBeforeStall int
+	opens            int
+	stalling         chan struct{}
+}
+
+func (f *stallingReaderFactory) opener(
+	ctx context.Context, pos int64,
+) (io.ReadCloser, int64, error) {
+	f.opens++
+	time.Sleep(f.openDelay)
+	r := &stallingReader{ctx: ctx, data: f.data[pos:], stallAfter: -1, stalling: f.stalling}
+	if f.stallReads > 0 {
+		f.stallReads--
+		r.stallAfter = f.bytesBeforeStall
+	}
+	return r, int64(len(f.data)), nil
+}
+
+type stallingReader struct {
+	ctx        context.Context
+	data       string
+	stallAfter int
+	stalling   chan struct{}
+}
+
+func (r *stallingReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if r.stallAfter == 0 {
+		if r.stalling != nil {
+			close(r.stalling)
+		}
+		<-r.ctx.Done()
+		return 0, r.ctx.Err()
+	}
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p[:1], r.data)
+	r.data = r.data[n:]
+	r.stallAfter--
+	return n, nil
+}
+
+func (r *stallingReader) Close() error { return nil }
+
+func TestOpenWithReadStallTimeout(t *testing.T) {
+	ctx := context.Background()
+	const data = "abcdefghij"
+	// timeout is long enough that a Read of a reader that isn't stalling never
+	// reaches it, even on a loaded machine.
+	const timeout = time.Second
+
+	open := func(
+		ctx context.Context, f *stallingReaderFactory, timeout time.Duration,
+	) (io.ReadCloser, error) {
+		body, _, err := openWithReadStallTimeout(ctx, timeout, f.opener, 0)
+		return body, err
+	}
+
+	t.Run("zero timeout returns the body", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data}
+		body, err := open(ctx, f, 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, body.Close()) }()
+		require.IsType(t, &stallingReader{}, body)
+	})
+
+	t.Run("slow open is not a stall", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data, openDelay: 2 * timeout}
+		body, err := open(ctx, f, timeout)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, body.Close()) }()
+		got, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.Equal(t, data, string(got))
+	})
+
+	t.Run("stalled read", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data, stallReads: 1, bytesBeforeStall: 1}
+		body, err := open(ctx, f, timeout)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, body.Close()) }()
+		buf := make([]byte, 1)
+		_, err = body.Read(buf)
+		require.NoError(t, err)
+		_, err = body.Read(buf)
+		require.True(t, errors.Is(err, errReadStalled), "%+v", err)
+		require.False(t, errors.Is(err, context.Canceled), "%+v", err)
+		require.ErrorContains(t, err, "no data within")
+	})
+
+	t.Run("time between reads does not count", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data}
+		body, err := open(ctx, f, timeout)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, body.Close()) }()
+		buf := make([]byte, 1)
+		_, err = body.Read(buf)
+		require.NoError(t, err)
+		time.Sleep(2 * timeout)
+		got, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.Equal(t, data[1:], string(got))
+	})
+
+	t.Run("caller cancellation is not a stall", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		f := &stallingReaderFactory{
+			data: data, stallReads: 1, stalling: make(chan struct{}),
+		}
+		body, err := open(ctx, f, time.Hour)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, body.Close()) }()
+		go func() {
+			<-f.stalling
+			cancel()
+		}()
+		_, err = body.Read(make([]byte, 1))
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, errors.Is(err, errReadStalled), "%+v", err)
+	})
+}
+
+func TestResumingReaderReadStallTimeout(t *testing.T) {
+	ctx := context.Background()
+	const data = "abcdefghij"
+	// timeout is long enough that a Read of a reader that isn't stalling never
+	// reaches it, even on a loaded machine.
+	const timeout = time.Second
+
+	newReader := func(
+		ctx context.Context, f *stallingReaderFactory, timeout time.Duration,
+	) *ResumingReader {
+		st := cluster.MakeTestingClusterSettings()
+		ReadStallTimeout.Override(ctx, &st.SV, timeout)
+		return NewResumingReader(ctx, ReadStallResumingReaderOpener(st, f.opener), nil, 0, 0, "",
+			ResumingReaderRetryOnErrFnForSettings(ctx, st), nil)
+	}
+
+	t.Run("stalled read resumes", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data, stallReads: 2, bytesBeforeStall: 1}
+		r := newReader(ctx, f, timeout)
+		defer func() { require.NoError(t, r.Close(ctx)) }()
+		got, err := ioctx.ReadAll(ctx, r)
+		require.NoError(t, err)
+		require.Equal(t, data, string(got))
+		require.Equal(t, 3, f.opens)
+	})
+
+	t.Run("gives up without progress", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data, stallReads: 100}
+		// Every Read stalls, so a short timeout can't fire on one that wouldn't.
+		r := newReader(ctx, f, 10*time.Millisecond)
+		defer func() { require.NoError(t, r.Close(ctx)) }()
+		_, err := r.Read(ctx, make([]byte, 1))
+		require.True(t, errors.Is(err, errReadStalled), "%+v", err)
+		require.False(t, errors.Is(err, context.Canceled), "%+v", err)
+		require.Equal(t, maxNoProgressReads+1, f.opens)
+	})
+
+	t.Run("time between reads does not count", func(t *testing.T) {
+		f := &stallingReaderFactory{data: data}
+		r := newReader(ctx, f, timeout)
+		defer func() { require.NoError(t, r.Close(ctx)) }()
+		buf := make([]byte, 1)
+		_, err := r.Read(ctx, buf)
+		require.NoError(t, err)
+		time.Sleep(2 * timeout)
+		got, err := ioctx.ReadAll(ctx, r)
+		require.NoError(t, err)
+		require.Equal(t, data[1:], string(got))
+		require.Equal(t, 1, f.opens)
+	})
+
+	t.Run("caller cancellation does not resume", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		f := &stallingReaderFactory{
+			data: data, stallReads: 1, bytesBeforeStall: 1, stalling: make(chan struct{}),
+		}
+		r := newReader(ctx, f, time.Hour)
+		defer func() { require.NoError(t, r.Close(ctx)) }()
+		buf := make([]byte, 1)
+		_, err := r.Read(ctx, buf)
+		require.NoError(t, err)
+		go func() {
+			<-f.stalling
+			cancel()
+		}()
+		_, err = r.Read(ctx, buf)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, errors.Is(err, errReadStalled), "%+v", err)
+		require.Equal(t, 1, f.opens)
+	})
 }
