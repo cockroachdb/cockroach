@@ -36,7 +36,7 @@
   latest: 25.1.10
   predecessor: "24.3"
 "25.2":
-  latest: 25.2.27
+  latest: 25.2.28
   predecessor: "25.1"
 "25.3":
   latest: 25.3.7
@@ -54,5 +54,5 @@
   latest: 26.3.5
   predecessor: "26.2"
 "26.4":
-  latest: 26.4.0-rc.1
+  latest: 26.4.0
   predecessor: "26.3"
