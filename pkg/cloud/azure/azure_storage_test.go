@@ -172,14 +172,18 @@ func TestAzureFaultInjection(t *testing.T) {
 	testID := cloudtestutils.NewTestID()
 	uri := cfg.filePathImplicitAuth(fmt.Sprintf("%d-fault-injection-test", testID))
 
-	// Inject faults for 15-45 seconds after the storage is opened.
-	middleware := cloudtestutils.BrownoutMiddleware(time.Second*15, time.Second*45)
+	// Inject faults for 15-45 seconds after the storage is opened. No stall
+	// begins before the window opens, so with a stall timeout as long as the
+	// window, a stalled read is reopened after the window closes and stalls at
+	// most once.
+	middleware := cloudtestutils.BrownoutMiddleware(
+		time.Second*15, time.Second*45, cloudtestutils.BrownoutStallBodies())
 
 	conf, err := cloud.ExternalStorageConfFromURI(uri, username.RootUserName())
 	require.NoError(t, err)
 
 	settings := cluster.MakeTestingClusterSettings()
-	tryTimeout.Override(context.Background(), &settings.SV, time.Minute)
+	cloud.ReadStallTimeout.Override(context.Background(), &settings.SV, 30*time.Second)
 
 	args := cloud.EarlyBootExternalStorageContext{
 		IOConf:          base.ExternalIODirConfig{},

@@ -443,7 +443,9 @@ func (s *azureStorage) ReadFile(
 	sp.SetTag("path", attribute.StringValue(object))
 
 	r := cloud.NewResumingReader(ctx,
-		func(ctx context.Context, pos int64) (io.ReadCloser, int64, error) {
+		cloud.ReadStallResumingReaderOpener(s.settings, func(
+			ctx context.Context, pos int64,
+		) (io.ReadCloser, int64, error) {
 			httpRange, err := blobReadRange(opts.Offset, opts.LengthHint, pos)
 			if err != nil {
 				return nil, 0, err
@@ -464,7 +466,7 @@ func (s *azureStorage) ReadFile(
 			}
 
 			return resp.Body, length, nil
-		},
+		}),
 		nil, // reader
 		opts.Offset,
 		0,
