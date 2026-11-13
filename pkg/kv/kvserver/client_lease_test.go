@@ -1797,10 +1797,9 @@ func TestLeaseRequestBumpsEpoch(t *testing.T) {
 			newLeaseHolderNodeIdx = int(leaderReplDesc.NodeID - 1)
 		}
 
-		for _, s := range tc.Servers {
-			// Non-cooperatively move the lease to n2.
-			kvserver.OverrideDefaultLeaseType(ctx, &s.ClusterSettings().SV, leaseType)
-		}
+		// Only the incoming leaseholder switches to the lease type under test.
+		kvserver.OverrideDefaultLeaseType(
+			ctx, &tc.Servers[newLeaseHolderNodeIdx].ClusterSettings().SV, leaseType)
 		t1 := tc.Target(newLeaseHolderNodeIdx)
 		newLease, err := tc.MoveRangeLeaseNonCooperatively(t, ctx, desc, t1, manual)
 		require.NoError(t, err)
