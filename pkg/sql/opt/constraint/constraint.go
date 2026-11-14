@@ -725,6 +725,56 @@ func (c *Constraint) ExtractConstCols(ctx context.Context, evalCtx *eval.Context
 	return res
 }
 
+// SpansShareRangeFrom returns true if every span constrains the columns from
+// the given offset onward identically: the spans' start keys agree from that
+// offset onward, as do their end keys and their boundaries. For example, the
+// spans of
+//
+//	/a/b: [/1/10 - /1] [/2/10 - /2]
+//
+// share a range from offset 1, since every span constrains b to [10, +inf)
+// within its value of a. When the offset is the prefix (see Prefix), the
+// column at that offset is a shared range column: unlike a constant column
+// (see ExtractConstCols), which lies within the prefix, it can take on many
+// values, but the same ones within every span.
+//
+// The constraint must have at least one span, and offset must be at most the
+// prefix. Past the prefix, a column before the offset can vary within a span,
+// so keys that agree from the offset onward need not describe a range of the
+// column at the offset: the spans of /a/b/c: [/1/5/10 - /1/6/10]
+// [/1/7/10 - /1/8/10] agree from offset 2, yet neither confines c to 10, since
+// b varies within each.
+func (c *Constraint) SpansShareRangeFrom(
+	ctx context.Context, evalCtx *eval.Context, offset int,
+) bool {
+	first := c.Spans.Get(0)
+	for i := 1; i < c.Spans.Count(); i++ {
+		sp := c.Spans.Get(i)
+		if sp.StartBoundary() != first.StartBoundary() || sp.EndBoundary() != first.EndBoundary() ||
+			!keysEqualFrom(ctx, evalCtx, sp.StartKey(), first.StartKey(), offset) ||
+			!keysEqualFrom(ctx, evalCtx, sp.EndKey(), first.EndKey(), offset) {
+			return false
+		}
+	}
+	return true
+}
+
+// keysEqualFrom returns true if the two keys have the same length and equal
+// values at every position from offset onward.
+func keysEqualFrom(ctx context.Context, evalCtx *eval.Context, a, b Key, offset int) bool {
+	if a.Length() != b.Length() {
+		return false
+	}
+	for i := offset; i < a.Length(); i++ {
+		if cmp, err := a.Value(i).Compare(ctx, evalCtx, b.Value(i)); err != nil {
+			panic(err)
+		} else if cmp != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // ExtractNotNullCols finds the set of columns that cannot be NULL without
 // violating the constraint, and adds them to the given column set.
 func (c *Constraint) ExtractNotNullCols(
