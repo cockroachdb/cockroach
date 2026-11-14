@@ -4663,6 +4663,10 @@ func (m *sessionDataMutator) SetOptimizerUseHistogramsForMultiSpanConstColumns(v
 	m.data.OptimizerUseHistogramsForMultiSpanConstColumns = val
 }
 
+func (m *sessionDataMutator) SetOptimizerUseCorrelationEpsilon(val bool) {
+	m.data.OptimizerUseCorrelationEpsilon = val
+}
+
 // Utility functions related to scrubbing sensitive information on SQL Stats.
 
 // quantizeCounts ensures that the Count field in the

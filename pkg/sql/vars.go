@@ -3621,6 +3621,23 @@ var varGen = map[string]sessionVar{
 	},
 
 	// CockroachDB extension.
+	`optimizer_use_correlation_epsilon`: {
+		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_use_correlation_epsilon`),
+		Set: func(_ context.Context, m sessionDataMutator, s string) error {
+			b, err := paramparse.ParseBoolVar("optimizer_use_correlation_epsilon", s)
+			if err != nil {
+				return err
+			}
+			m.SetOptimizerUseCorrelationEpsilon(b)
+			return nil
+		},
+		Get: func(evalCtx *extendedEvalContext, _ *kv.Txn) (string, error) {
+			return formatBoolAsPostgresSetting(evalCtx.SessionData().OptimizerUseCorrelationEpsilon), nil
+		},
+		GlobalDefault: globalFalse,
+	},
+
+	// CockroachDB extension.
 	`optimizer_use_provided_ordering_fix`: {
 		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_use_provided_ordering_fix`),
 		Set: func(_ context.Context, m sessionDataMutator, s string) error {
