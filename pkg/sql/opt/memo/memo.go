@@ -223,6 +223,7 @@ type Memo struct {
 	useHistogramsForWithScans                  bool
 	useHistogramsForMultiSpanConstColumns      bool
 	useCorrelationEpsilon                      bool
+	useHistogramsForMultiSpanRangeColumns      bool
 	usePartialIndexPredicateOptionalFilters    bool
 
 	// txnIsoLevel is the isolation level under which the plan was created. This
@@ -366,6 +367,7 @@ func (m *Memo) Init(ctx context.Context, evalCtx *eval.Context) {
 		useHistogramsForWithScans:                  evalCtx.SessionData().OptimizerUseHistogramsForWithScans,
 		useHistogramsForMultiSpanConstColumns:      evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns,
 		useCorrelationEpsilon:                      evalCtx.SessionData().OptimizerUseCorrelationEpsilon,
+		useHistogramsForMultiSpanRangeColumns:      evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns,
 		usePartialIndexPredicateOptionalFilters:    evalCtx.SessionData().OptimizerUsePartialIndexPredicateOptionalFilters,
 		skipUnderlyingViewPrivilegeChecks:          sqlclustersettings.SkipUnderlyingViewPrivilegeChecks.Get(&evalCtx.Settings.SV),
 		indexConflictWritesEnabled:                 sqlclustersettings.IndexConflictWritesEnabled.Get(&evalCtx.Settings.SV),
@@ -556,6 +558,7 @@ func (m *Memo) IsStale(
 		m.useHistogramsForWithScans != evalCtx.SessionData().OptimizerUseHistogramsForWithScans ||
 		m.useHistogramsForMultiSpanConstColumns != evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns ||
 		m.useCorrelationEpsilon != evalCtx.SessionData().OptimizerUseCorrelationEpsilon ||
+		m.useHistogramsForMultiSpanRangeColumns != evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns ||
 		m.usePartialIndexPredicateOptionalFilters != evalCtx.SessionData().OptimizerUsePartialIndexPredicateOptionalFilters ||
 		m.skipUnderlyingViewPrivilegeChecks != sqlclustersettings.SkipUnderlyingViewPrivilegeChecks.Get(&evalCtx.Settings.SV) ||
 		m.indexConflictWritesEnabled != sqlclustersettings.IndexConflictWritesEnabled.Get(&evalCtx.Settings.SV) ||

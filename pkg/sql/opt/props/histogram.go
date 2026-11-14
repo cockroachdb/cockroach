@@ -335,33 +335,77 @@ func maxDistinctValuesInRange(lowerBound, upperBound tree.Datum) (n float64, ok 
 // This is the case if the histogram column matches one of the columns in
 // the exact prefix of c, the next column immediately after the exact prefix,
 // or, when optimizer_use_histograms_for_multi_span_const_columns is enabled,
-// a column constrained to a single value in every span (a constant column).
+// a column constrained to a single value in every span (a constant column),
+// or, when optimizer_use_histograms_for_multi_span_range_columns is enabled,
+// the first column after the prefix when every span constrains it to the
+// same range (a shared range column, see Constraint.SpansShareRangeFrom).
 // Returns the offset of the matching column in the constraint if found, as
 // well as the exact prefix.
 func (h *Histogram) CanFilter(
 	ctx context.Context, c *constraint.Constraint,
 ) (colOffset, exactPrefix int, ok bool) {
+	colOffset, exactPrefix, kind := h.canFilter(ctx, c)
+	return colOffset, exactPrefix, kind != cannotFilter
+}
+
+// filterColumnKind is the rule by which a constraint column filters a
+// histogram. See CanFilter.
+type filterColumnKind uint8
+
+const (
+	cannotFilter filterColumnKind = iota
+	// exactPrefixColumn is a column in the exact prefix or immediately after it.
+	exactPrefixColumn
+	// constColumn is a column past the exact prefix constrained to a single
+	// value in every span.
+	constColumn
+	// sharedRangeColumn is the first column after the prefix when every span
+	// constrains it to the same range.
+	sharedRangeColumn
+)
+
+// canFilter is like CanFilter, but also returns the rule by which c filters
+// the histogram.
+func (h *Histogram) canFilter(
+	ctx context.Context, c *constraint.Constraint,
+) (colOffset, exactPrefix int, kind filterColumnKind) {
 	exactPrefix = c.ExactPrefix(ctx, h.evalCtx)
 	constrainedCols := c.ConstrainedColumns(h.evalCtx)
 	for i := 0; i < constrainedCols && i <= exactPrefix; i++ {
 		if c.Columns.Get(i).ID() == h.col {
-			return i, exactPrefix, true
+			return i, exactPrefix, exactPrefixColumn
 		}
+	}
+	// The remaining rules apply only to a constrained column past the exact
+	// prefix. Find it before inspecting the spans, which is linear in their
+	// number.
+	colOffset = -1
+	for i := exactPrefix + 1; i < constrainedCols; i++ {
+		if c.Columns.Get(i).ID() == h.col {
+			colOffset = i
+			break
+		}
+	}
+	if colOffset == -1 {
+		return 0, exactPrefix, cannotFilter
 	}
 	// A constant column (constrained to a single value in every span) can filter
 	// the histogram even when an earlier unconstrained column pushes it past the
 	// exact prefix, e.g. crdb_region on a REGIONAL BY ROW table. See Filter.
-	if h.evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns {
-		for i := exactPrefix + 1; i < constrainedCols; i++ {
-			if c.Columns.Get(i).ID() == h.col {
-				if c.ExtractConstCols(ctx, h.evalCtx).Contains(h.col) {
-					return i, exactPrefix, true
-				}
-				break
-			}
-		}
+	if h.evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns &&
+		c.ExtractConstCols(ctx, h.evalCtx).Contains(h.col) {
+		return colOffset, exactPrefix, constColumn
 	}
-	return 0, exactPrefix, false
+	// The first column after the prefix can filter the histogram when every
+	// span constrains it to the same range, e.g. b in /a/b: [/1/10 - /1]
+	// [/2/10 - /2], even though the varying values of a keep it out of the
+	// exact prefix. See Filter.
+	if h.evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns &&
+		c.Prefix(ctx, h.evalCtx) == colOffset &&
+		c.SpansShareRangeFrom(ctx, h.evalCtx, colOffset) {
+		return colOffset, exactPrefix, sharedRangeColumn
+	}
+	return 0, exactPrefix, cannotFilter
 }
 
 // checkSpanBounds determines whether the given spans bound the histogram column
@@ -593,17 +637,17 @@ func (h *Histogram) filter(
 // a new histogram with the results. CanFilter should be called first to
 // validate that c can filter the histogram.
 func (h *Histogram) Filter(ctx context.Context, c *constraint.Constraint) *Histogram {
-	colOffset, exactPrefix, ok := h.CanFilter(ctx, c)
-	if !ok {
+	colOffset, exactPrefix, kind := h.canFilter(ctx, c)
+	if kind == cannotFilter {
 		panic(errors.AssertionFailedf("column mismatch"))
 	}
 
-	// A column past the exact prefix was admitted as a constant column with value
-	// V. The prefix-based path below assumes the columns before colOffset are
+	// A constant column past the exact prefix has the same value V in every
+	// span. The prefix-based path below assumes the columns before colOffset are
 	// fixed to the first span's values, which does not hold when an earlier
 	// column varies, so filter against a synthetic single-column [V - V]
 	// constraint instead.
-	if colOffset > exactPrefix {
+	if kind == constColumn {
 		val := c.Spans.Get(0).StartKey().Value(colOffset)
 		var cols constraint.Columns
 		cols.InitSingle(opt.MakeOrderingColumn(h.col, false /* descending */))
@@ -622,7 +666,14 @@ func (h *Histogram) Filter(ctx context.Context, c *constraint.Constraint) *Histo
 	}
 	desc := c.Columns.Get(colOffset).Descending()
 
-	return h.filter(ctx, c.Spans.Count(), c.Spans.Get, desc, colOffset, exactPrefix, prefix, c.Columns)
+	spanCount, getSpan := c.Spans.Count(), c.Spans.Get
+	if kind == sharedRangeColumn {
+		// Every span constrains a shared range column identically, so the first
+		// span stands in for all of them, keeping the columns before colOffset
+		// fixed to its values as the path below assumes.
+		spanCount, getSpan = 1, func(int) *constraint.Span { return c.Spans.Get(0) }
+	}
+	return h.filter(ctx, spanCount, getSpan, desc, colOffset, exactPrefix, prefix, c.Columns)
 }
 
 // InvertedFilter filters the histogram according to the given inverted

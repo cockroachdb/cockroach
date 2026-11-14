@@ -214,9 +214,149 @@ func TestCanFilter(t *testing.T) {
 	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns = true
 	runTests(testDataConstCols)
 
-	// Enabling the setting does not change the results for columns admitted
-	// via the exact prefix.
+	// Test cases in which column ID 1 is the first column after the prefix and
+	// every span constrains it to the same range, which requires
+	// optimizer_use_histograms_for_multi_span_range_columns to be enabled.
+	testDataRangeCols := []testCase{
+		// Unbounded above within each value of column ID 2.
+		{
+			constraint: "/2/1: [/0/3 - /0] [/1/3 - /1]",
+			canFilter:  true,
+			colIdx:     1,
+		},
+		// Unbounded below.
+		{
+			constraint: "/2/1: [/0 - /0/3] [/1 - /1/3]",
+			canFilter:  true,
+			colIdx:     1,
+		},
+		// Bounded on both sides.
+		{
+			constraint: "/2/1: [/0/3 - /0/8] [/1/3 - /1/8]",
+			canFilter:  true,
+			colIdx:     1,
+		},
+		// Descending column.
+		{
+			constraint: "/2/-1: [/0/8 - /0/3] [/1/8 - /1/3]",
+			canFilter:  true,
+			colIdx:     1,
+		},
+		// Trailing columns are part of the shared range.
+		{
+			constraint: "/2/1/3: [/0/3/7 - /0/8] [/1/3/7 - /1/8]",
+			canFilter:  true,
+			colIdx:     1,
+		},
+		// A constant column may precede the shared range column.
+		{
+			constraint: "/2/3/1: [/0/5/3 - /0/5] [/1/5/3 - /1/5]",
+			canFilter:  true,
+			colIdx:     2,
+		},
+		// The spans constrain column ID 1 to different ranges.
+		{
+			constraint: "/2/1: [/0/3 - /0] [/1/4 - /1]",
+			canFilter:  false,
+		},
+		{
+			constraint: "/2/1: [/0/3 - /0] [/1/3 - /1/8]",
+			canFilter:  false,
+		},
+		{
+			constraint: "/2/1/3: [/0/3/7 - /0/8] [/1/3/9 - /1/8]",
+			canFilter:  false,
+		},
+		// Column ID 2 varies within the span, so column ID 1 can take on any
+		// value within it.
+		{
+			constraint: "/2/1: [/0/3 - /1/8]",
+			canFilter:  false,
+		},
+		// Column ID 1 is constrained to the same range in every span even
+		// though column ID 3 before it varies. Without the setting, these
+		// constraints cannot filter the histogram (see testData).
+		{
+			constraint: "/2/3/1: [/0/3/NULL - /0/3/100] [/0/5/NULL - /0/5/100]",
+			canFilter:  true,
+			colIdx:     2,
+		},
+		{
+			constraint: "/2/-3/1: [/0/5/NULL - /0/5/100] [/0/3/NULL - /0/3/100]",
+			canFilter:  true,
+			colIdx:     2,
+		},
+	}
+
+	// With the setting disabled, no shared range column beyond the exact prefix
+	// can filter the histogram.
+	testDataRangeColsDisabled := make([]testCase, len(testDataRangeCols))
+	for i, tc := range testDataRangeCols {
+		testDataRangeColsDisabled[i] = testCase{constraint: tc.constraint, canFilter: false}
+	}
+	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns = false
+	runTests(testDataRangeColsDisabled)
+
+	// Enabling the constant-column setting does not change the results for
+	// columns admitted via the exact prefix.
 	runTests(testData)
+
+	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns = true
+	runTests(testDataRangeCols)
+
+	// Enabling the range-column setting does not change the results for
+	// constant columns.
+	runTests(testDataConstCols)
+}
+
+// TestFilterSharedRangeColumn verifies that filtering by a multi-span
+// constraint whose spans share a range on the histogram column produces the
+// same histogram as the single-span constraint with that range.
+func TestFilterSharedRangeColumn(t *testing.T) {
+	ctx := context.Background()
+	evalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
+	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns = true
+
+	histData := []cat.HistogramBucket{
+		{NumRange: 0, DistinctRange: 0, NumEq: 1, UpperBound: tree.NewDInt(1)},
+		{NumRange: 3, DistinctRange: 2, NumEq: 3, UpperBound: tree.NewDInt(10)},
+		{NumRange: 4, DistinctRange: 2, NumEq: 5, UpperBound: tree.NewDInt(25)},
+		{NumRange: 0, DistinctRange: 0, NumEq: 0, UpperBound: tree.NewDInt(30)},
+		{NumRange: 40, DistinctRange: 7, NumEq: 35, UpperBound: tree.NewDInt(42)},
+	}
+	h := &Histogram{}
+	h.Init(&evalCtx, opt.ColumnID(1), histData, 0 /* resolution */)
+
+	testData := []struct {
+		multiSpan  string
+		singleSpan string
+	}{
+		{"/2/1: [/0/11 - /0] [/5/11 - /5]", "/1: [/11 - ]"},
+		{"/2/1: [/0 - /0/24] [/5 - /5/24]", "/1: [ - /24]"},
+		{"/2/1: [/0/11 - /0/24] [/5/11 - /5/24]", "/1: [/11 - /24]"},
+		{"/2/1: [/0/50 - /0] [/5/50 - /5]", "/1: [/50 - ]"},
+		{"/2/-1: [/0/24 - /0/11] [/5/24 - /5/11]", "/-1: [/24 - /11]"},
+		{"/2/1/3: [/0/11/7 - /0/24] [/5/11/7 - /5/24]", "/1/3: [/11/7 - /24]"},
+		{"/2/3/1: [/0/5/11 - /0/5] [/9/5/11 - /9/5]", "/1: [/11 - ]"},
+	}
+	for _, tc := range testData {
+		multi := constraint.ParseConstraint(&evalCtx, tc.multiSpan)
+		single := constraint.ParseConstraint(&evalCtx, tc.singleSpan)
+		if _, _, ok := h.CanFilter(ctx, &multi); !ok {
+			t.Fatalf("expected %s to filter the histogram", tc.multiSpan)
+		}
+		got, want := h.Filter(ctx, &multi), h.Filter(ctx, &single)
+		if got.String() != want.String() {
+			t.Errorf("filtering by %s:\n%s\ndiffers from filtering by %s:\n%s",
+				tc.multiSpan, got, tc.singleSpan, want)
+		}
+		gotUB, gotLB := got.TightBounds()
+		wantUB, wantLB := want.TightBounds()
+		if gotUB != wantUB || gotLB != wantLB {
+			t.Errorf("tight bounds for %s (%v, %v) differ from %s (%v, %v)",
+				tc.multiSpan, gotUB, gotLB, tc.singleSpan, wantUB, wantLB)
+		}
+	}
 }
 
 func TestHistogram(t *testing.T) {
