@@ -1,0 +1,285 @@
+# Tests for the correlation between constrained columns when the selectivity
+# bounds it is derived from are clamped to the minimum selectivity. Column b has
+# more than 1e10 distinct values, so b >= x past the end of its histogram has a
+# distinct count selectivity below the minimum, and the upper bound, lower bound
+# and multi-column selectivity of the predicates on a and b are all clamped to
+# it. Without optimizer_use_correlation_epsilon, the correlation
+# computed from them is rounding noise that resolves to 0 or 1 depending on the
+# table's row count. A correlation of 1 discards the predicate on b.
+
+exec-ddl
+CREATE TABLE t (
+  k INT PRIMARY KEY,
+  a INT NOT NULL,
+  b INT NOT NULL,
+  c INT,
+  INDEX ab (a, b) STORING (c)
+)
+----
+
+# The join tests join t with u on a low-selectivity equality, so that the
+# estimate stays well above one row either way.
+exec-ddl
+CREATE TABLE u (x INT PRIMARY KEY, y INT)
+----
+
+exec-ddl
+ALTER TABLE u INJECT STATISTICS '[
+  {
+    "columns": ["x"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 1000,
+    "distinct_count": 1000,
+    "null_count": 0
+  },
+  {
+    "columns": ["y"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 1000,
+    "distinct_count": 100,
+    "null_count": 0
+  }
+]'
+----
+
+exec-ddl
+ALTER TABLE t INJECT STATISTICS '[
+  {
+    "columns": ["k"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56830437417,
+    "distinct_count": 56830437417,
+    "null_count": 0
+  },
+  {
+    "columns": ["a"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56830437417,
+    "distinct_count": 15000,
+    "null_count": 0
+  },
+  {
+    "columns": ["b"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56830437417,
+    "distinct_count": 56830437417,
+    "null_count": 0,
+    "histo_col_type": "INT",
+    "histo_buckets": [
+      {"num_eq": 1, "num_range": 0, "distinct_range": 0, "upper_bound": "0"},
+      {"num_eq": 1, "num_range": 56830437415, "distinct_range": 56830437415, "upper_bound": "56830437416"}
+    ]
+  },
+  {
+    "columns": ["c"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56830437417,
+    "distinct_count": 10,
+    "null_count": 0
+  }
+]'
+----
+
+# With this row count the rounding produces a correlation of 1. In the scan of
+# index ab, the predicate on b is discarded in every span, so the scan falls
+# back to the estimate from the combined constraint, which applies the
+# unknown-filter default of 1/3 to b. The query keeps a filter on c, which the
+# index cannot use, so that the constrained scan has its own memo group and
+# reports its own statistics rather than those of the select it was derived
+# from.
+opt set=optimizer_use_correlation_epsilon=false
+SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=5.68304e+06]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=5.68304e+06, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=3.33333, null(2-4)=0]
+      │   histogram(3)=
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/10/60000000000 - /10]
+      │    │    ├── [/20/60000000000 - /20]
+      │    │    └── [/30/60000000000 - /30]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=3.7887e+06, distinct(2)=3, null(2)=0, distinct(3)=3.7887e+06, null(3)=0, distinct(2,3)=3.7887e+06, null(2,3)=0]
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+# The epsilon check treats the bounds as equal, so the correlation is 0 and the
+# predicate on b is applied.
+opt set=optimizer_use_correlation_epsilon=true
+SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=384.553]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=384.553, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=3.33333, null(2-4)=0]
+      │   histogram(3)=
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/10/60000000000 - /10]
+      │    │    ├── [/20/60000000000 - /20]
+      │    │    └── [/30/60000000000 - /30]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=1153.66, distinct(2)=3, null(2)=0, distinct(3)=1153.66, null(3)=0, distinct(2,3)=1153.66, null(2,3)=0]
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+# The same happens when the predicates are join filters. The rules that push
+# them into the scan of t are disabled to keep them in the join.
+norm set=optimizer_use_correlation_epsilon=false disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
+SELECT * FROM t JOIN u ON t.c = u.y AND t.a IN (10, 20, 30) AND t.b >= 60000000000
+----
+inner-join (hash)
+ ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null) x:7(int!null) y:8(int!null)
+ ├── stats: [rows=5.68304e+07, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=10, null(4)=0, distinct(8)=10, null(8)=0, distinct(2,3)=3, null(2,3)=0]
+ ├── key: (1,7)
+ ├── fd: (1)-->(2-4), (7)-->(8), (4)==(8), (8)==(4)
+ ├── scan t
+ │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+ │    ├── stats: [rows=5.68304e+10, distinct(2)=15000, null(2)=0, distinct(3)=5.68304e+10, null(3)=0, distinct(4)=10, null(4)=0, distinct(2,3)=5.68304e+10, null(2,3)=0]
+ │    │   histogram(3)=  0  1  5.683e+10       1
+ │    │                <--- 0 ----------- 56830437416
+ │    ├── key: (1)
+ │    └── fd: (1)-->(2-4)
+ ├── scan u
+ │    ├── columns: x:7(int!null) y:8(int)
+ │    ├── stats: [rows=1000, distinct(8)=100, null(8)=0]
+ │    ├── key: (7)
+ │    └── fd: (7)-->(8)
+ └── filters
+      ├── c:4 = y:8 [type=bool, outer=(4,8), constraints=(/4: (/NULL - ]; /8: (/NULL - ]), fd=(4)==(8), (8)==(4)]
+      ├── a:2 IN (10, 20, 30) [type=bool, outer=(2), constraints=(/2: [/10 - /10] [/20 - /20] [/30 - /30]; tight)]
+      └── b:3 >= 60000000000 [type=bool, outer=(3), constraints=(/3: [/60000000000 - ]; tight)]
+
+norm set=optimizer_use_correlation_epsilon=true disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
+SELECT * FROM t JOIN u ON t.c = u.y AND t.a IN (10, 20, 30) AND t.b >= 60000000000
+----
+inner-join (hash)
+ ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null) x:7(int!null) y:8(int!null)
+ ├── stats: [rows=11422.9, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=10, null(4)=0, distinct(8)=10, null(8)=0, distinct(2,3)=3, null(2,3)=0]
+ ├── key: (1,7)
+ ├── fd: (1)-->(2-4), (7)-->(8), (4)==(8), (8)==(4)
+ ├── scan t
+ │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+ │    ├── stats: [rows=5.68304e+10, distinct(2)=15000, null(2)=0, distinct(3)=5.68304e+10, null(3)=0, distinct(4)=10, null(4)=0, distinct(2,3)=5.68304e+10, null(2,3)=0]
+ │    │   histogram(3)=  0  1  5.683e+10       1
+ │    │                <--- 0 ----------- 56830437416
+ │    ├── key: (1)
+ │    └── fd: (1)-->(2-4)
+ ├── scan u
+ │    ├── columns: x:7(int!null) y:8(int)
+ │    ├── stats: [rows=1000, distinct(8)=100, null(8)=0]
+ │    ├── key: (7)
+ │    └── fd: (7)-->(8)
+ └── filters
+      ├── c:4 = y:8 [type=bool, outer=(4,8), constraints=(/4: (/NULL - ]; /8: (/NULL - ]), fd=(4)==(8), (8)==(4)]
+      ├── a:2 IN (10, 20, 30) [type=bool, outer=(2), constraints=(/2: [/10 - /10] [/20 - /20] [/30 - /30]; tight)]
+      └── b:3 >= 60000000000 [type=bool, outer=(3), constraints=(/3: [/60000000000 - ]; tight)]
+
+# With a slightly smaller row count the rounding produces a correlation of 0
+# even without the epsilon check.
+exec-ddl
+ALTER TABLE t INJECT STATISTICS '[
+  {
+    "columns": ["k"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56657765023,
+    "distinct_count": 56657765023,
+    "null_count": 0
+  },
+  {
+    "columns": ["a"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56657765023,
+    "distinct_count": 15000,
+    "null_count": 0
+  },
+  {
+    "columns": ["b"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56657765023,
+    "distinct_count": 56657765023,
+    "null_count": 0,
+    "histo_col_type": "INT",
+    "histo_buckets": [
+      {"num_eq": 1, "num_range": 0, "distinct_range": 0, "upper_bound": "0"},
+      {"num_eq": 1, "num_range": 56657765021, "distinct_range": 56657765021, "upper_bound": "56657765022"}
+    ]
+  },
+  {
+    "columns": ["c"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 56657765023,
+    "distinct_count": 10,
+    "null_count": 0
+  }
+]'
+----
+
+opt set=optimizer_use_correlation_epsilon=false
+SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=383.384]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=383.384, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=3.33333, null(2-4)=0]
+      │   histogram(3)=
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/10/60000000000 - /10]
+      │    │    ├── [/20/60000000000 - /20]
+      │    │    └── [/30/60000000000 - /30]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=1150.15, distinct(2)=3, null(2)=0, distinct(3)=1150.15, null(3)=0, distinct(2,3)=1150.15, null(2,3)=0]
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+norm set=optimizer_use_correlation_epsilon=false disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
+SELECT * FROM t JOIN u ON t.c = u.y AND t.a IN (10, 20, 30) AND t.b >= 60000000000
+----
+inner-join (hash)
+ ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null) x:7(int!null) y:8(int!null)
+ ├── stats: [rows=11388.2, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=10, null(4)=0, distinct(8)=10, null(8)=0, distinct(2,3)=3, null(2,3)=0]
+ ├── key: (1,7)
+ ├── fd: (1)-->(2-4), (7)-->(8), (4)==(8), (8)==(4)
+ ├── scan t
+ │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+ │    ├── stats: [rows=5.66578e+10, distinct(2)=15000, null(2)=0, distinct(3)=5.66578e+10, null(3)=0, distinct(4)=10, null(4)=0, distinct(2,3)=5.66578e+10, null(2,3)=0]
+ │    │   histogram(3)=  0  1  5.6658e+10       1
+ │    │                <--- 0 ------------ 56657765022
+ │    ├── key: (1)
+ │    └── fd: (1)-->(2-4)
+ ├── scan u
+ │    ├── columns: x:7(int!null) y:8(int)
+ │    ├── stats: [rows=1000, distinct(8)=100, null(8)=0]
+ │    ├── key: (7)
+ │    └── fd: (7)-->(8)
+ └── filters
+      ├── c:4 = y:8 [type=bool, outer=(4,8), constraints=(/4: (/NULL - ]; /8: (/NULL - ]), fd=(4)==(8), (8)==(4)]
+      ├── a:2 IN (10, 20, 30) [type=bool, outer=(2), constraints=(/2: [/10 - /10] [/20 - /20] [/30 - /30]; tight)]
+      └── b:3 >= 60000000000 [type=bool, outer=(3), constraints=(/3: [/60000000000 - ]; tight)]

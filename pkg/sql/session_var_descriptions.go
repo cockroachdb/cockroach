@@ -155,6 +155,7 @@ var sessionVarDescriptions = map[string]string{
 	"optimizer_push_offset_into_index_join":                           "Controls whether the optimizer should push offset expressions into index joins.",
 	"optimizer_span_limit":                                            "Sets the maximum number of constraint spans allowed in a scan during query optimization. This limit also bounds the index spans expanded from an inverted-index filter. 0 means no limit.",
 	"optimizer_use_conditional_hoist_fix":                             "Prevents the optimizer from hoisting volatile expressions that are conditionally executed by CASE, COALESCE, or IFERR expressions.",
+	"optimizer_use_correlation_epsilon":                               "Controls whether the optimizer treats constrained columns as uncorrelated when the selectivity bounds used to estimate their correlation differ by less than 1e-10, for example because both are clamped to the minimum selectivity.",
 	"optimizer_use_delete_range_fast_path":                            "Controls whether the optimizer uses the fast path for DELETE operations using range deletions.",
 	"optimizer_use_exists_filter_hoist_rule":                          "Controls whether the optimizer hoists filters out of EXISTS subqueries.",
 	"optimizer_use_forecasts":                                         "Controls whether the optimizer should use statistics forecasts for cardinality estimation.",
