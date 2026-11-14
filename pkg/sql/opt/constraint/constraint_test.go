@@ -1155,6 +1155,53 @@ func TestExtractConstCols(t *testing.T) {
 	}
 }
 
+func TestSpansShareRangeFrom(t *testing.T) {
+	ctx := context.Background()
+	evalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
+
+	testData := []struct {
+		c      string
+		offset int
+		// expected value
+		e bool
+	}{
+		// The spans share a range on column 2 within each value of column 1.
+		{c: "/1/2: [/1/10 - /1] [/2/10 - /2]", offset: 1, e: true},
+		{c: "/1/2: [/1 - /1/10] [/2 - /2/10]", offset: 1, e: true},
+		{c: "/1/2: [/1/10 - /1/20] [/2/10 - /2/20]", offset: 1, e: true},
+		{c: "/1/2: [/1/10 - /1/20) [/2/10 - /2/20)", offset: 1, e: true},
+		{c: "/1/-2: [/1/20 - /1/10] [/2/20 - /2/10]", offset: 1, e: true},
+		// Columns after the offset must also match.
+		{c: "/1/2/3: [/1/10/5 - /1/20] [/2/10/5 - /2/20]", offset: 1, e: true},
+		{c: "/1/2/3: [/1/10/5 - /1/20] [/2/10/6 - /2/20]", offset: 1, e: false},
+		// The ranges differ in a key or a boundary.
+		{c: "/1/2: [/1/10 - /1] [/2/11 - /2]", offset: 1, e: false},
+		{c: "/1/2: [/1/10 - /1/20] [/2/10 - /2/30]", offset: 1, e: false},
+		{c: "/1/2: [/1/10 - /1] [/2/10 - /2/20]", offset: 1, e: false},
+		{c: "/1/2: [/1/10 - /1/20] [/2/10 - /2/20)", offset: 1, e: false},
+		{c: "/1/2: (/1/10 - /1/20] [/2/10 - /2/20]", offset: 1, e: false},
+		// A constant column may precede the offset.
+		{c: "/1/2/3: [/1/5/10 - /1/5] [/2/5/10 - /2/5]", offset: 2, e: true},
+		// The spans differ at the offset itself.
+		{c: "/1/2: [/1/10 - /1] [/2/10 - /2]", offset: 0, e: false},
+		{c: "/1: [/1 - /2] [/4 - /5]", offset: 0, e: false},
+		// No column from the offset onward is constrained by any span.
+		{c: "/1/2: [/1 - /1] [/2 - /2]", offset: 1, e: true},
+		// A single span trivially shares its range.
+		{c: "/1/2: [/1/10 - /1/20]", offset: 0, e: true},
+		{c: "/1/2: [/1/10 - /1/20]", offset: 1, e: true},
+	}
+
+	for i, tc := range testData {
+		t.Run(fmt.Sprintf("%d", i), func(t *testing.T) {
+			c := ParseConstraint(&evalCtx, tc.c)
+			if res := c.SpansShareRangeFrom(ctx, &evalCtx, tc.offset); res != tc.e {
+				t.Errorf("%s from offset %d: expected %t; got %t", tc.c, tc.offset, tc.e, res)
+			}
+		})
+	}
+}
+
 func TestExtractNotNullCols(t *testing.T) {
 	ctx := context.Background()
 	evalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
