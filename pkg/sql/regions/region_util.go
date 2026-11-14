@@ -727,9 +727,13 @@ func synthesizeLeasePreferencesForTable(
 }
 
 // distributeReplicasAcrossRegions distributes numReplicas across the given
-// regions, ensuring all replicas are constrained within the region set. The
-// affinityRegion receives priority for any extra replicas beyond an even
-// distribution. The affinityRegion must be a member of the regions slice.
+// regions, ensuring all replicas are constrained within the region set. Extra
+// replicas beyond an even distribution go to the affinityRegion first, then to
+// the secondaryRegion, then to the remaining regions in order. This ordering
+// applies to both the even distribution and the minAffinityReplicas remainder
+// described below. The affinityRegion must be a member of the regions slice.
+// The secondaryRegion is ignored if it is empty, not a member, or equal to the
+// affinityRegion.
 //
 // When minAffinityReplicas > 0, at least that many replicas are reserved for
 // the affinity region (clamped to numReplicas). The remainder is distributed
@@ -740,6 +744,7 @@ func distributeReplicasAcrossRegions(
 	numReplicas int32,
 	regions catpb.RegionNames,
 	affinityRegion catpb.RegionName,
+	secondaryRegion catpb.RegionName,
 	minAffinityReplicas int32,
 ) ([]zonepb.ConstraintsConjunction, error) {
 	numRegions := int32(len(regions))
@@ -755,59 +760,49 @@ func distributeReplicasAcrossRegions(
 		minAffinityReplicas = numReplicas
 	}
 
+	// otherRegions lists the non-affinity regions in the order they receive
+	// extra replicas.
+	otherRegions := make(catpb.RegionNames, 0, numRegions-1)
+	if secondaryRegion != affinityRegion && regions.Contains(secondaryRegion) {
+		otherRegions = append(otherRegions, secondaryRegion)
+	}
+	for _, r := range regions {
+		if r != affinityRegion && r != secondaryRegion {
+			otherRegions = append(otherRegions, r)
+		}
+	}
+
 	// replicasPerRegion maps each region to its assigned replica count.
 	replicasPerRegion := make(map[catpb.RegionName]int32, numRegions)
+	distributeToOthers := func(remainder int32) {
+		if len(otherRegions) == 0 || remainder <= 0 {
+			return
+		}
+		base := remainder / int32(len(otherRegions))
+		extra := remainder % int32(len(otherRegions))
+		for i, r := range otherRegions {
+			n := base
+			if int32(i) < extra {
+				n++
+			}
+			replicasPerRegion[r] = n
+		}
+	}
 
 	if minAffinityReplicas > 0 {
 		// Reserve minAffinityReplicas for the affinity region and distribute
 		// the rest evenly across the remaining regions.
 		replicasPerRegion[affinityRegion] = minAffinityReplicas
-		remainder := numReplicas - minAffinityReplicas
-		otherRegions := numRegions - 1
-		if otherRegions > 0 && remainder > 0 {
-			base := remainder / otherRegions
-			extra := remainder % otherRegions
-			idx := int32(0)
-			for _, r := range regions {
-				if r == affinityRegion {
-					continue
-				}
-				n := base
-				if idx < extra {
-					n++
-				}
-				if n > 0 {
-					replicasPerRegion[r] = n
-				}
-				idx++
-			}
-		}
+		distributeToOthers(numReplicas - minAffinityReplicas)
 	} else {
 		// Even distribution: affinity region gets first priority for extras.
 		base := numReplicas / numRegions
-		extra := numReplicas % numRegions
-		getsExtra := make(map[catpb.RegionName]bool)
-		remaining := extra
-		if remaining > 0 {
-			getsExtra[affinityRegion] = true
-			remaining--
+		affinityReplicas := base
+		if numReplicas%numRegions > 0 {
+			affinityReplicas++
 		}
-		for _, r := range regions {
-			if remaining == 0 {
-				break
-			}
-			if r != affinityRegion {
-				getsExtra[r] = true
-				remaining--
-			}
-		}
-		for _, r := range regions {
-			n := base
-			if getsExtra[r] {
-				n++
-			}
-			replicasPerRegion[r] = n
-		}
+		replicasPerRegion[affinityRegion] = affinityReplicas
+		distributeToOthers(numReplicas - affinityReplicas)
 	}
 
 	// Emit constraints in original region order so that zone configs are
@@ -837,11 +832,13 @@ func distributeReplicasAcrossRegions(
 //     non-voters. We pass numVoters as minAffinityReplicas so the home region
 //     gets at least that many, and the remaining replicas spread across
 //     other regions. For restricted placement (no non-voters), numReplicas
-//     equals numVoters so all replicas go to the home region.
+//     equals numVoters so all replicas go to the home region. The secondary
+//     region gets no priority, since the extra replicas are non-voters.
 //
 //   - Region survival: replicas are distributed evenly across all super-region
-//     members (minAffinityReplicas == 0) with the affinity region receiving
-//     priority for any remainder.
+//     members (minAffinityReplicas == 0). The affinity region receives
+//     priority for any remainder, followed by the secondary region, because
+//     voter_constraints place quorum - 1 voters in each of the two.
 func AddConstraintsForSuperRegion(
 	zc *zonepb.ZoneConfig, regionConfig multiregion.RegionConfig, affinityRegion catpb.RegionName,
 ) error {
@@ -871,11 +868,13 @@ func AddConstraintsForSuperRegion(
 	zc.NumReplicas = &numReplicas
 
 	var minAffinity int32
+	secondaryRegion := srConfig.SecondaryRegion()
 	if srConfig.SurvivalGoal() == descpb.SurvivalGoal_ZONE_FAILURE {
 		minAffinity = numVoters
+		secondaryRegion = ""
 	}
 	constraints, err := distributeReplicasAcrossRegions(
-		numReplicas, regions, affinityRegion, minAffinity,
+		numReplicas, regions, affinityRegion, secondaryRegion, minAffinity,
 	)
 	if err != nil {
 		return err

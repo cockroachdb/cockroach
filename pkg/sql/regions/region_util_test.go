@@ -26,6 +26,7 @@ func TestDistributeReplicasAcrossRegions(t *testing.T) {
 		numReplicas         int32
 		regions             catpb.RegionNames
 		affinityRegion      catpb.RegionName
+		secondaryRegion     catpb.RegionName
 		minAffinityReplicas int32
 		expected            []zonepb.ConstraintsConjunction
 		expectErr           string
@@ -58,6 +59,39 @@ func TestDistributeReplicasAcrossRegions(t *testing.T) {
 			mkConstraint("us-east", 2),
 			mkConstraint("us-west", 2),
 			mkConstraint("eu-west", 1),
+		},
+	}, {
+		name:            "second extra goes to secondary region",
+		numReplicas:     5,
+		regions:         catpb.RegionNames{"eu-west", "us-east", "us-west"},
+		affinityRegion:  "us-east",
+		secondaryRegion: "us-west",
+		expected: []zonepb.ConstraintsConjunction{
+			mkConstraint("eu-west", 1),
+			mkConstraint("us-east", 2),
+			mkConstraint("us-west", 2),
+		},
+	}, {
+		name:            "secondary region equal to affinity region",
+		numReplicas:     5,
+		regions:         catpb.RegionNames{"eu-west", "us-east", "us-west"},
+		affinityRegion:  "us-west",
+		secondaryRegion: "us-west",
+		expected: []zonepb.ConstraintsConjunction{
+			mkConstraint("eu-west", 2),
+			mkConstraint("us-east", 1),
+			mkConstraint("us-west", 2),
+		},
+	}, {
+		name:            "secondary region outside region set is ignored",
+		numReplicas:     5,
+		regions:         catpb.RegionNames{"eu-west", "us-east", "us-west"},
+		affinityRegion:  "us-east",
+		secondaryRegion: "ap-south",
+		expected: []zonepb.ConstraintsConjunction{
+			mkConstraint("eu-west", 2),
+			mkConstraint("us-east", 2),
+			mkConstraint("us-west", 1),
 		},
 	}, {
 		name:           "single region",
@@ -135,12 +169,25 @@ func TestDistributeReplicasAcrossRegions(t *testing.T) {
 			mkConstraint("eu-west", 1),
 			mkConstraint("ap-south", 1),
 		},
+	}, {
+		name:                "minAffinity remainder goes to secondary region first",
+		numReplicas:         7,
+		regions:             catpb.RegionNames{"us-east", "us-west", "eu-west", "ap-south"},
+		affinityRegion:      "us-east",
+		secondaryRegion:     "ap-south",
+		minAffinityReplicas: 3,
+		expected: []zonepb.ConstraintsConjunction{
+			mkConstraint("us-east", 3),
+			mkConstraint("us-west", 1),
+			mkConstraint("eu-west", 1),
+			mkConstraint("ap-south", 2),
+		},
 	}}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := distributeReplicasAcrossRegions(
-				tt.numReplicas, tt.regions, tt.affinityRegion, tt.minAffinityReplicas,
+				tt.numReplicas, tt.regions, tt.affinityRegion, tt.secondaryRegion, tt.minAffinityReplicas,
 			)
 			if tt.expectErr != "" {
 				require.ErrorContains(t, err, tt.expectErr)
