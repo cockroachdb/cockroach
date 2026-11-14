@@ -227,6 +227,7 @@ type Memo struct {
 	useMinRowCountAntiJoinFix                  bool
 	useHistogramsForMultiSpanConstColumns      bool
 	useHistogramsForWithScans                  bool
+	useCorrelationEpsilon                      bool
 	usePartialIndexPredicateOptionalFilters    bool
 	useBackupsWithIDs                          bool
 	// builtWithStatsRollout records the stats rollout mode under which
@@ -394,6 +395,7 @@ func (m *Memo) Init(ctx context.Context, evalCtx *eval.Context) {
 		useMinRowCountAntiJoinFix:                  evalCtx.SessionData().OptimizerUseMinRowCountAntiJoinFix,
 		useHistogramsForMultiSpanConstColumns:      evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns,
 		useHistogramsForWithScans:                  evalCtx.SessionData().OptimizerUseHistogramsForWithScans,
+		useCorrelationEpsilon:                      evalCtx.SessionData().OptimizerUseCorrelationEpsilon,
 		usePartialIndexPredicateOptionalFilters:    evalCtx.SessionData().OptimizerUsePartialIndexPredicateOptionalFilters,
 		skipUnderlyingViewPrivilegeChecks:          sqlclustersettings.SkipUnderlyingViewPrivilegeChecks.Get(&evalCtx.Settings.SV),
 		indexConflictWritesEnabled:                 sqlclustersettings.IndexConflictWritesEnabled.Get(&evalCtx.Settings.SV),
@@ -590,6 +592,7 @@ func (m *Memo) IsStale(
 		m.useMinRowCountAntiJoinFix != evalCtx.SessionData().OptimizerUseMinRowCountAntiJoinFix ||
 		m.useHistogramsForMultiSpanConstColumns != evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanConstColumns ||
 		m.useHistogramsForWithScans != evalCtx.SessionData().OptimizerUseHistogramsForWithScans ||
+		m.useCorrelationEpsilon != evalCtx.SessionData().OptimizerUseCorrelationEpsilon ||
 		m.usePartialIndexPredicateOptionalFilters != evalCtx.SessionData().OptimizerUsePartialIndexPredicateOptionalFilters ||
 		m.skipUnderlyingViewPrivilegeChecks != sqlclustersettings.SkipUnderlyingViewPrivilegeChecks.Get(&evalCtx.Settings.SV) ||
 		m.indexConflictWritesEnabled != sqlclustersettings.IndexConflictWritesEnabled.Get(&evalCtx.Settings.SV) ||

@@ -66,7 +66,9 @@ const (
 	unknownGeneratorDistinctCountRatio = 0.7
 
 	// When subtracting floating point numbers, avoid precision errors by making
-	// sure the result is greater than or equal to epsilon.
+	// sure the result is greater than or equal to epsilon. It matches the
+	// minimum selectivity (epsilon in package props), so selectivities that
+	// differ by less than epsilon are indistinguishable.
 	epsilon = 1e-10
 
 	// This is the minimum cardinality an expression should have in order to make
@@ -4496,6 +4498,12 @@ func (sb *statisticsBuilder) correlationFromMultiColDistinctCounts(
 	if upperBound == lowerBound {
 		return 0
 	}
+	if sb.evalCtx.SessionData().OptimizerUseCorrelationEpsilon &&
+		upperBound.AsFloat()-lowerBound.AsFloat() < epsilon {
+		// Bounds closer than epsilon, such as bounds both clamped to the minimum
+		// selectivity, carry no correlation information.
+		return 0
+	}
 	return (selectivity.AsFloat() - lowerBound.AsFloat()) / (upperBound.AsFloat() - lowerBound.AsFloat())
 }
 
@@ -4529,6 +4537,11 @@ func (sb *statisticsBuilder) correlationFromMultiColDistinctCountsForJoin(
 		lowerBound, _ = sb.selectivityFromSingleColDistinctCounts(cols, e, s)
 	}
 	if upperBound == lowerBound {
+		return 0
+	}
+	if sb.evalCtx.SessionData().OptimizerUseCorrelationEpsilon &&
+		upperBound.AsFloat()-lowerBound.AsFloat() < epsilon {
+		// See correlationFromMultiColDistinctCounts.
 		return 0
 	}
 	if selectivity.AsFloat() < lowerBound.AsFloat() {
