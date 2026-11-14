@@ -945,6 +945,10 @@ func (m *SessionDataMutator) SetOptimizerUseCorrelationEpsilon(val bool) {
 	m.Data.OptimizerUseCorrelationEpsilon = val
 }
 
+func (m *SessionDataMutator) SetOptimizerUseHistogramsForMultiSpanRangeColumns(val bool) {
+	m.Data.OptimizerUseHistogramsForMultiSpanRangeColumns = val
+}
+
 func (m *SessionDataMutator) SetOptimizerUsePartialIndexPredicateOptionalFilters(val bool) {
 	m.Data.OptimizerUsePartialIndexPredicateOptionalFilters = val
 }

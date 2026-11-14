@@ -87,7 +87,7 @@ ALTER TABLE t INJECT STATISTICS '[
 # index cannot use, so that the constrained scan has its own memo group and
 # reports its own statistics rather than those of the select it was derived
 # from.
-opt set=optimizer_use_correlation_epsilon=false
+opt set=(optimizer_use_correlation_epsilon=false,optimizer_use_histograms_for_multi_span_range_columns=false)
 SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
 ----
 project
@@ -113,9 +113,43 @@ project
       └── filters
            └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
 
+# The histogram of b does not avoid the rounding noise. The combined constraint
+# applies it, which reduces the distinct count of b to 1 and its distinct count
+# selectivity below the minimum, so the combined constraint also gets a
+# correlation of 1 and keeps only the clamped 1e-4 selectivity of b. The spans
+# add up to every row matching a, so the scan uses the combined estimate, which
+# is higher than with the unknown-filter default of 1/3 above. The histogram
+# setting therefore relies on optimizer_use_correlation_epsilon.
+opt set=(optimizer_use_correlation_epsilon=false,optimizer_use_histograms_for_multi_span_range_columns=true)
+SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=5.68304e+06]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=5.68304e+06, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=3.33333, null(2-4)=0]
+      │   histogram(3)=
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/10/60000000000 - /10]
+      │    │    ├── [/20/60000000000 - /20]
+      │    │    └── [/30/60000000000 - /30]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=5.68304e+06, distinct(2)=3, null(2)=0, distinct(3)=1, null(3)=0, distinct(2,3)=3, null(2,3)=0]
+      │    │   histogram(3)=
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
 # The epsilon check treats the bounds as equal, so the correlation is 0 and the
 # predicate on b is applied.
-opt set=optimizer_use_correlation_epsilon=true
+opt set=(optimizer_use_correlation_epsilon=true,optimizer_use_histograms_for_multi_span_range_columns=false)
 SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
 ----
 project
@@ -143,7 +177,7 @@ project
 
 # The same happens when the predicates are join filters. The rules that push
 # them into the scan of t are disabled to keep them in the join.
-norm set=optimizer_use_correlation_epsilon=false disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
+norm set=(optimizer_use_correlation_epsilon=false,optimizer_use_histograms_for_multi_span_range_columns=false) disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
 SELECT * FROM t JOIN u ON t.c = u.y AND t.a IN (10, 20, 30) AND t.b >= 60000000000
 ----
 inner-join (hash)
@@ -168,7 +202,7 @@ inner-join (hash)
       ├── a:2 IN (10, 20, 30) [type=bool, outer=(2), constraints=(/2: [/10 - /10] [/20 - /20] [/30 - /30]; tight)]
       └── b:3 >= 60000000000 [type=bool, outer=(3), constraints=(/3: [/60000000000 - ]; tight)]
 
-norm set=optimizer_use_correlation_epsilon=true disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
+norm set=(optimizer_use_correlation_epsilon=true,optimizer_use_histograms_for_multi_span_range_columns=false) disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
 SELECT * FROM t JOIN u ON t.c = u.y AND t.a IN (10, 20, 30) AND t.b >= 60000000000
 ----
 inner-join (hash)
@@ -233,7 +267,7 @@ ALTER TABLE t INJECT STATISTICS '[
 ]'
 ----
 
-opt set=optimizer_use_correlation_epsilon=false
+opt set=(optimizer_use_correlation_epsilon=false,optimizer_use_histograms_for_multi_span_range_columns=false)
 SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 60000000000 AND c > 5
 ----
 project
@@ -259,7 +293,7 @@ project
       └── filters
            └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
 
-norm set=optimizer_use_correlation_epsilon=false disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
+norm set=(optimizer_use_correlation_epsilon=false,optimizer_use_histograms_for_multi_span_range_columns=false) disable=(PushFilterIntoJoinLeftAndRight,PushFilterIntoJoinLeft,PushFilterIntoJoinRight,MapFilterIntoJoinLeft,MapFilterIntoJoinRight)
 SELECT * FROM t JOIN u ON t.c = u.y AND t.a IN (10, 20, 30) AND t.b >= 60000000000
 ----
 inner-join (hash)

@@ -668,6 +668,12 @@ func TestMemoIsStale(t *testing.T) {
 	evalCtx.SessionData().OptimizerUseCorrelationEpsilon = false
 	notStale()
 
+	// Stale optimizer_use_histograms_for_multi_span_range_columns.
+	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns = true
+	stale()
+	evalCtx.SessionData().OptimizerUseHistogramsForMultiSpanRangeColumns = false
+	notStale()
+
 	// Stale optimizer_use_partial_index_predicate_optional_filters.
 	evalCtx.SessionData().OptimizerUsePartialIndexPredicateOptionalFilters = true
 	stale()

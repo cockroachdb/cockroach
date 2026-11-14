@@ -1,0 +1,270 @@
+# Tests for histogram filtering with the first column after the prefix of a
+# multi-span constraint when every span constrains it to the same range. Such
+# a column is beyond the exact prefix because the leading column takes several
+# values, so without optimizer_use_histograms_for_multi_span_range_columns its
+# histogram is discarded when the combined constraint is estimated and its
+# selectivity falls back to the unknown-filter default. This commonly arises
+# from a IN (...) AND b >= x on an index on (a, b).
+#
+# The queries keep a filter on c, which the index cannot use, so that the
+# constrained scan has its own memo group and reports its own statistics
+# rather than those of the select it was derived from.
+
+exec-ddl
+CREATE TABLE t (
+  k INT PRIMARY KEY,
+  a INT NOT NULL,
+  b INT NOT NULL,
+  c INT,
+  INDEX ab (a, b) STORING (c)
+)
+----
+
+# Values 1, 2 and 3 of a are rare (5 rows each), the rest are common (1000
+# rows each). b is uniform with 100 rows per value.
+exec-ddl
+ALTER TABLE t INJECT STATISTICS '[
+  {
+    "columns": ["k"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 100000,
+    "distinct_count": 100000,
+    "null_count": 0
+  },
+  {
+    "columns": ["a"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 100000,
+    "distinct_count": 100,
+    "null_count": 0,
+    "histo_col_type": "INT",
+    "histo_buckets": [
+      {"num_eq": 5,    "num_range": 0,     "distinct_range": 0,  "upper_bound": "1"},
+      {"num_eq": 5,    "num_range": 0,     "distinct_range": 0,  "upper_bound": "2"},
+      {"num_eq": 5,    "num_range": 0,     "distinct_range": 0,  "upper_bound": "3"},
+      {"num_eq": 1000, "num_range": 98985, "distinct_range": 96, "upper_bound": "100"}
+    ]
+  },
+  {
+    "columns": ["b"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 100000,
+    "distinct_count": 1000,
+    "null_count": 0,
+    "histo_col_type": "INT",
+    "histo_buckets": [
+      {"num_eq": 100, "num_range": 0,     "distinct_range": 0,   "upper_bound": "1"},
+      {"num_eq": 100, "num_range": 49800, "distinct_range": 498, "upper_bound": "500"},
+      {"num_eq": 100, "num_range": 49900, "distinct_range": 499, "upper_bound": "1000"}
+    ]
+  },
+  {
+    "columns": ["c"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 100000,
+    "distinct_count": 10,
+    "null_count": 0
+  }
+]'
+----
+
+# Common values of a. The sum of the per-span estimates and the
+# combined-constraint estimate agree once the histogram of b is applied to the
+# latter, so the row count of the scan does not change. The difference is in
+# its column statistics: with the setting, the scan reports the filtered
+# histogram of b and a distinct count derived from it rather than from the
+# row count.
+opt set=optimizer_use_histograms_for_multi_span_range_columns=false
+SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 900 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=940.079]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=940.079, distinct(2)=3, null(2)=0, distinct(3)=101, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=940.079, null(2-4)=0]
+      │   histogram(2)=  0 313.36 0 313.36 0 313.36
+      │                <---- 10 ----- 20 ----- 30 -
+      │   histogram(3)=  0   0   930.77 9.3077
+      │                <--- 899 -------- 1000
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/10/900 - /10]
+      │    │    ├── [/20/900 - /20]
+      │    │    └── [/30/900 - /30]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=312.421, distinct(2)=3, null(2)=0, distinct(3)=312.421, null(3)=0, distinct(2,3)=312.421, null(2,3)=0]
+      │    │   histogram(2)=  0 104.14 0 104.14 0 104.14
+      │    │                <---- 10 ----- 20 ----- 30 -
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+opt set=optimizer_use_histograms_for_multi_span_range_columns=true
+SELECT k FROM t@ab WHERE a IN (10, 20, 30) AND b >= 900 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=940.079]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=940.079, distinct(2)=3, null(2)=0, distinct(3)=101, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=940.079, null(2-4)=0]
+      │   histogram(2)=  0 313.36 0 313.36 0 313.36
+      │                <---- 10 ----- 20 ----- 30 -
+      │   histogram(3)=  0   0   930.77 9.3077
+      │                <--- 899 -------- 1000
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/10/900 - /10]
+      │    │    ├── [/20/900 - /20]
+      │    │    └── [/30/900 - /30]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=312.421, distinct(2)=3, null(2)=0, distinct(3)=101, null(3)=0, distinct(2,3)=303, null(2,3)=0]
+      │    │   histogram(2)=  0 104.14 0 104.14 0 104.14
+      │    │                <---- 10 ----- 20 ----- 30 -
+      │    │   histogram(3)=  0   0   309.33 3.0933
+      │    │                <--- 899 -------- 1000
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+# Rare values of a. Each value falls below the histogram resolution on its
+# own, so the per-span estimates are clamped up and their sum overestimates.
+# The combined constraint sees all three values together, above the
+# resolution, and with the histogram of b applied it produces the smaller
+# estimate, which the scan then uses.
+opt set=optimizer_use_histograms_for_multi_span_range_columns=false
+SELECT k FROM t@ab WHERE a IN (1, 2, 3) AND b >= 900 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=4.55865]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=4.55865, distinct(2)=3, null(2)=0, distinct(3)=4.55865, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=4.55865, null(2-4)=0]
+      │   histogram(2)=  0 1.5195 0 1.5195 0 1.5195
+      │                <---- 1 ------ 2 ------ 3 --
+      │   histogram(3)=  0   0   4.5135 0.045135
+      │                <--- 899 --------- 1000 -
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/1/900 - /1]
+      │    │    ├── [/2/900 - /2]
+      │    │    └── [/3/900 - /3]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=3.03003, distinct(2)=3, null(2)=0, distinct(3)=3.03003, null(3)=0, distinct(2,3)=3.03003, null(2,3)=0]
+      │    │   histogram(2)=  0 1.01 0 1.01 0 1.01
+      │    │                <--- 1 ---- 2 ---- 3 -
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+opt set=optimizer_use_histograms_for_multi_span_range_columns=true
+SELECT k FROM t@ab WHERE a IN (1, 2, 3) AND b >= 900 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=4.55865]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=4.55865, distinct(2)=3, null(2)=0, distinct(3)=4.55865, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=4.55865, null(2-4)=0]
+      │   histogram(2)=  0 1.5195 0 1.5195 0 1.5195
+      │                <---- 1 ------ 2 ------ 3 --
+      │   histogram(3)=  0   0   4.5135 0.045135
+      │                <--- 899 --------- 1000 -
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/1/900 - /1]
+      │    │    ├── [/2/900 - /2]
+      │    │    └── [/3/900 - /3]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=1.51501, distinct(2)=1.51501, null(2)=0, distinct(3)=1.51501, null(3)=0, distinct(2,3)=1.51501, null(2,3)=0]
+      │    │   histogram(2)=  0 0.505 0 0.505 0 0.505
+      │    │                <---- 1 ----- 2 ----- 3 -
+      │    │   histogram(3)=  0   0   1.5 0.015
+      │    │                <--- 899 ----- 1000
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+# A range bounded on both sides.
+opt set=optimizer_use_histograms_for_multi_span_range_columns=true
+SELECT k FROM t@ab WHERE a IN (1, 2, 3) AND b BETWEEN 100 AND 200 AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=4.55865]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=4.55865, distinct(2)=3, null(2)=0, distinct(3)=4.55865, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=4.55865, null(2-4)=0]
+      │   histogram(2)=  0 1.5195 0 1.5195 0 1.5195
+      │                <---- 1 ------ 2 ------ 3 --
+      │   histogram(3)=  0  0   4.5135 0.045135
+      │                <--- 99 --------- 200 --
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/1/100 - /1/200]
+      │    │    ├── [/2/100 - /2/200]
+      │    │    └── [/3/100 - /3/200]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=1.51501, distinct(2)=1.51501, null(2)=0, distinct(3)=1.51501, null(3)=0, distinct(2,3)=1.51501, null(2,3)=0]
+      │    │   histogram(2)=  0 0.505 0 0.505 0 0.505
+      │    │                <---- 1 ----- 2 ----- 3 -
+      │    │   histogram(3)=  0  0   1.5 0.015
+      │    │                <--- 99 ----- 200
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
+
+# Different ranges per span: the histogram of b cannot be applied to the
+# combined constraint.
+opt set=optimizer_use_histograms_for_multi_span_range_columns=true
+SELECT k FROM t@ab WHERE ((a = 1 AND b >= 900) OR (a = 2 AND b >= 950)) AND c > 5
+----
+project
+ ├── columns: k:1(int!null)
+ ├── stats: [rows=603.875]
+ ├── key: (1)
+ └── select
+      ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int!null)
+      ├── stats: [rows=603.875, distinct(2)=2, null(2)=0, distinct(3)=333.333, null(3)=0, distinct(4)=3.33333, null(4)=0, distinct(2-4)=603.875, null(2-4)=0]
+      ├── key: (1)
+      ├── fd: (1)-->(2-4)
+      ├── scan t@ab
+      │    ├── columns: k:1(int!null) a:2(int!null) b:3(int!null) c:4(int)
+      │    ├── constraint: /2/3/1
+      │    │    ├── [/1/900 - /1]
+      │    │    └── [/2/950 - /2]
+      │    ├── flags: force-index=ab
+      │    ├── stats: [rows=1.52002, distinct(2)=1.52002, null(2)=0, distinct(3)=1.52002, null(3)=0, distinct(2,3)=1.52002, null(2,3)=0]
+      │    │   histogram(2)=  0 0.76001 0 0.76001
+      │    │                <----- 1 ------- 2 --
+      │    ├── key: (1)
+      │    └── fd: (1)-->(2-4)
+      └── filters
+           └── c:4 > 5 [type=bool, outer=(4), constraints=(/4: [/6 - ]; tight)]
