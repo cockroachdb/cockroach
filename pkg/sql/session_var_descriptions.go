@@ -161,6 +161,7 @@ var sessionVarDescriptions = map[string]string{
 	"optimizer_use_forecasts":                                         "Controls whether the optimizer should use statistics forecasts for cardinality estimation.",
 	"optimizer_use_histograms":                                        "Controls whether the optimizer should use histogram statistics for cardinality estimation.",
 	"optimizer_use_histograms_for_multi_span_const_columns":           "Controls whether the optimizer uses histogram statistics for columns constrained to a single constant value in every span of a multi-span index constraint, even when an earlier index column is not constrained to a single value.",
+	"optimizer_use_histograms_for_multi_span_range_columns":           "Controls whether the optimizer uses histogram statistics for the first column after the prefix of a multi-span index constraint when every span constrains that column to the same range, even when an earlier index column is not constrained to a single value.",
 	"optimizer_use_histograms_for_with_scans":                         "Controls whether the optimizer propagates histogram statistics through Common Table Expressions (CTEs) for cardinality estimation.",
 	"optimizer_use_improved_computed_column_filters_derivation":       "Enables the optimizer to derive filters on computed columns in more cases beyond simple single-column equations.",
 	"optimizer_use_improved_disjunction_stats":                        "Controls whether the optimizer should use improved statistics calculations for disjunctive filters.",

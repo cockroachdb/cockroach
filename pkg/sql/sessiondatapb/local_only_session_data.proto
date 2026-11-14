@@ -835,6 +835,14 @@ message LocalOnlySessionData {
   // estimate their correlation differ by less than 1e-10, for example because
   // both are clamped to the minimum selectivity.
   bool optimizer_use_correlation_epsilon = 226;
+  // OptimizerUseHistogramsForMultiSpanRangeColumns, when true, allows the
+  // optimizer to use a column's histogram to estimate the selectivity of a
+  // multi-span index constraint when the column is the first one after the
+  // constraint's prefix and every span constrains it to the same range, even
+  // if an earlier index column is not constrained to a single value. For
+  // example, the histogram for column b can filter
+  // /a/b: [/1/10 - /1] [/2/10 - /2], which arises from a IN (1, 2) AND b >= 10.
+  bool optimizer_use_histograms_for_multi_span_range_columns = 227;
   // OptimizerMaxDisjunctionSplitCount bounds the number of OR-connected
   // conjuncts in a filter or join condition that the SplitDisjunction
   // exploration rules will split. 0 value means using the default.
