@@ -237,6 +237,54 @@ func TestCustomQuery(t *testing.T) {
 	executeAllCustomQuerys(t, sqlDB, zipSystemTables)
 }
 
+func TestTableStatisticsZipRedaction(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	srv := serverutils.StartServerOnly(t, base.TestServerArgs{
+		DefaultTestTenant: base.TestIsSpecificToStorageLayerAndNeedsASystemTenant,
+	})
+	defer srv.Stopper().Stop(context.Background())
+	sqlDB := sqlutils.MakeSQLRunner(srv.SQLConn(t))
+
+	sqlDB.Exec(t, `SET CLUSTER SETTING sql.stats.automatic_collection.enabled = false`)
+	sqlDB.Exec(t, `CREATE DATABASE zip_stats`)
+	sqlDB.Exec(t, `CREATE TABLE zip_stats.t (v STRING PRIMARY KEY)`)
+	const secret = "zip-sensitive-value"
+	sqlDB.Exec(t, `INSERT INTO zip_stats.t VALUES ($1), ('other-value')`, secret)
+	sqlDB.Exec(t, `CREATE STATISTICS zip_full ON v FROM zip_stats.t`)
+	// Partial statistics need the full statistics to be available in the cache.
+	sqlDB.Exec(t, `SELECT crdb_internal.clear_table_stats_cache()`)
+	sqlDB.Exec(t, `CREATE STATISTICS zip_partial ON v FROM zip_stats.t WHERE v = 'zip-sensitive-value'`)
+
+	// Verify that the fixture contains a sensitive predicate and a full statistic
+	// with a NULL predicate. The unredacted dump must preserve both.
+	unredacted, err := zipSystemTables.QueryForTable("system.table_statistics", false /* redact */)
+	require.NoError(t, err)
+	sqlDB.CheckQueryResults(t,
+		`SELECT name, "rowCount", "partialPredicate" FROM (`+unredacted.query+`)
+		 WHERE name IN ('zip_full', 'zip_partial') ORDER BY name`,
+		[][]string{{"zip_full", "2", "NULL"}, {"zip_partial", "1", "v = '" + secret + "'"}},
+	)
+
+	redacted, err := zipSystemTables.QueryForTable("system.table_statistics", true /* redact */)
+	require.NoError(t, err)
+	require.Empty(t, redacted.fallback)
+	rows := sqlDB.Query(t, redacted.query)
+	cols, err := rows.Columns()
+	require.NoError(t, err)
+	require.NoError(t, rows.Close())
+	require.NotContains(t, cols, "partialPredicate")
+	require.NotContains(t, cols, "histogram")
+	requireNoSecretInQuery(t, sqlDB, secret, redacted.query)
+	// Redaction must retain the statistics rows and their safe metadata.
+	sqlDB.CheckQueryResults(t,
+		`SELECT name, "rowCount" FROM (`+redacted.query+`)
+		 WHERE name IN ('zip_full', 'zip_partial') ORDER BY name`,
+		[][]string{{"zip_full", "2"}, {"zip_partial", "1"}},
+	)
+}
+
 // requireNoSecretInQuery runs query and fails if secret appears in any column
 // of any row it returns.
 func requireNoSecretInQuery(t *testing.T, sqlDB *sqlutils.SQLRunner, secret string, query string) {

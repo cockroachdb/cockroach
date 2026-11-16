@@ -1865,7 +1865,8 @@ limit 5000;`,
 		},
 	},
 	"system.table_statistics": {
-		// `histogram` may contain sensitive information, such as keys and non-key column data.
+		// `histogram` and `partialPredicate` may contain sensitive information,
+		// such as keys and non-key column data.
 		nonSensitiveCols: NonSensitiveColumns{
 			`"tableID"`,
 			`"statisticID"`,
@@ -1876,7 +1877,6 @@ limit 5000;`,
 			`"distinctCount"`,
 			`"nullCount"`,
 			`"avgSize"`,
-			`"partialPredicate"`,
 			`"fullStatisticID"`,
 			`"delayDelete"`,
 		},
