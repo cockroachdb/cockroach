@@ -23,6 +23,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/server/apiconstants"
 	"github.com/cockroachdb/cockroach/pkg/server/serverpb"
 	"github.com/cockroachdb/cockroach/pkg/server/srvtestutils"
+	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/testutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/serverutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/skip"
@@ -345,10 +346,11 @@ func listSessionsOverHTTP(
 
 // TestListSessionsActiveQueryRedaction verifies that a VIEWACTIVITYREDACTED
 // user listing sessions sees other users' active queries without their
-// constants, whichever user the listing is filtered by, while admins see them
-// in full. A paused portal keeps the query active, first in an open session and
-// then in a closed one: closed sessions are served from a cache that every
-// request shares, so redacting one response must not alter later ones.
+// constants or bound placeholder values, whichever user the listing is
+// filtered by, while admins see both. A paused portal keeps the query active,
+// first in an open session and then in a closed one: closed sessions are
+// served from a cache that every request shares, so redacting one response
+// must not alter later ones.
 func TestListSessionsActiveQueryRedaction(t *testing.T) {
 	defer leaktest.AfterTest(t)()
 	defer log.Scope(t).Close(t)
@@ -453,17 +455,29 @@ func TestListSessionsActiveQueryRedaction(t *testing.T) {
 		for _, ep := range endpoints {
 			t.Run(ep.name, func(t *testing.T) {
 				for _, viewer := range []struct {
-					name    string
-					isAdmin bool
-					sql     string
+					name         string
+					isAdmin      bool
+					sql          string
+					placeholders []string
 				}{
-					{name: "redacted", isAdmin: false, sql: queryNoConstants},
-					{name: "admin", isAdmin: true, sql: query},
+					{
+						name:         "redacted",
+						isAdmin:      false,
+						sql:          queryNoConstants,
+						placeholders: []string{tree.RedactedValueSubstitution},
+					},
+					{
+						name:         "admin",
+						isAdmin:      true,
+						sql:          query,
+						placeholders: []string{fmt.Sprintf("'%s'", secret)},
+					},
 				} {
 					t.Run(viewer.name, func(t *testing.T) {
 						queries := activeQueries(t, ep, viewer.isAdmin, closed)
 						require.Len(t, queries, 1)
 						require.Equal(t, viewer.sql, queries[0].Sql)
+						require.Equal(t, viewer.placeholders, queries[0].Placeholders)
 					})
 				}
 			})
