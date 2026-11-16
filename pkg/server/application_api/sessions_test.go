@@ -354,7 +354,9 @@ func listSessionsOverHTTP(
 // TestListSessionsActiveQueryRedaction verifies that a VIEWACTIVITYREDACTED
 // user listing sessions sees other users' active queries without their
 // constants, whichever user the listing is filtered by, while admins see them
-// in full. A paused portal keeps the query active.
+// in full. A paused portal keeps the query active, first in an open session and
+// then in a closed one: closed sessions are served from a cache that every
+// request shares, so redacting one response must not alter later ones.
 func TestListSessionsActiveQueryRedaction(t *testing.T) {
 	defer leaktest.AfterTest(t)()
 	defer log.Scope(t).Close(t)
@@ -405,7 +407,12 @@ func TestListSessionsActiveQueryRedaction(t *testing.T) {
 	defer cleanup()
 	conn, err := pgx.Connect(ctx, pgURL.String())
 	require.NoError(t, err)
-	defer func() { _ = conn.Close(ctx) }()
+	connClosed := false
+	defer func() {
+		if !connClosed {
+			_ = conn.Close(ctx)
+		}
+	}()
 	for _, stmt := range []string{
 		fmt.Sprintf("SET application_name = '%s'", appName),
 		"SET multiple_active_portals_enabled = true",
@@ -439,33 +446,53 @@ func TestListSessionsActiveQueryRedaction(t *testing.T) {
 
 	// activeQueries returns the active queries of appName's session as the
 	// endpoint lists them for the viewer, or nil if it does not list the
-	// session.
-	activeQueries := func(t *testing.T, ep endpoint, isAdmin bool) []serverpb.ActiveQuery {
+	// session with the given closed status.
+	activeQueries := func(t *testing.T, ep endpoint, isAdmin, closed bool) []serverpb.ActiveQuery {
 		for _, session := range listSessionsOverHTTP(t, s, ep.path, ep.v2, isAdmin) {
-			if session.ApplicationName == appName {
+			if session.ApplicationName == appName && (session.Status == serverpb.Session_CLOSED) == closed {
 				return session.ActiveQueries
 			}
 		}
 		return nil
 	}
-	for _, ep := range endpoints {
-		t.Run(ep.name, func(t *testing.T) {
-			for _, viewer := range []struct {
-				name    string
-				isAdmin bool
-				sql     string
-			}{
-				{name: "redacted", isAdmin: false, sql: queryNoConstants},
-				{name: "admin", isAdmin: true, sql: query},
-			} {
-				t.Run(viewer.name, func(t *testing.T) {
-					queries := activeQueries(t, ep, viewer.isAdmin)
-					require.Len(t, queries, 1)
-					require.Equal(t, viewer.sql, queries[0].Sql)
-				})
-			}
-		})
+	// The admin reads last, so that it would see any redaction that leaked
+	// into the shared cache.
+	checkViewers := func(t *testing.T, closed bool) {
+		for _, ep := range endpoints {
+			t.Run(ep.name, func(t *testing.T) {
+				for _, viewer := range []struct {
+					name    string
+					isAdmin bool
+					sql     string
+				}{
+					{name: "redacted", isAdmin: false, sql: queryNoConstants},
+					{name: "admin", isAdmin: true, sql: query},
+				} {
+					t.Run(viewer.name, func(t *testing.T) {
+						queries := activeQueries(t, ep, viewer.isAdmin, closed)
+						require.Len(t, queries, 1)
+						require.Equal(t, viewer.sql, queries[0].Sql)
+					})
+				}
+			})
+		}
 	}
+
+	t.Run("open", func(t *testing.T) {
+		checkViewers(t, false /* closed */)
+	})
+
+	require.NoError(t, conn.Close(ctx))
+	connClosed = true
+	testutils.SucceedsSoon(t, func() error {
+		if activeQueries(t, endpoints[0], true /* isAdmin */, true /* closed */) == nil {
+			return errors.New("the session is not yet cached with its active query")
+		}
+		return nil
+	})
+	t.Run("closed", func(t *testing.T) {
+		checkViewers(t, true /* closed */)
+	})
 }
 
 func TestListClosedSessions(t *testing.T) {

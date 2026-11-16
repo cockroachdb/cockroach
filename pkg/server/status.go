@@ -239,10 +239,14 @@ func (b *baseStatusServer) getLocalSessions(
 		if !isAdmin && hasViewActivityRedacted && sessionUser.Normalized() != session.Username {
 			// Remove queries with constants if user doesn't have correct privileges.
 			// Note that users can have both VIEWACTIVITYREDACTED and VIEWACTIVITY,
-			// with the former taking precedence.
-			for idx := range session.ActiveQueries {
-				session.ActiveQueries[idx].Sql = session.ActiveQueries[idx].SqlNoConstants
+			// with the former taking precedence. Redact a copy of the active
+			// queries: closed sessions share theirs with the closed session
+			// cache, which serves every request.
+			queries := slices.Clone(session.ActiveQueries)
+			for idx := range queries {
+				queries[idx].Sql = queries[idx].SqlNoConstants
 			}
+			session.ActiveQueries = queries
 			session.LastActiveQuery = session.LastActiveQueryNoConstants
 		}
 		userSessions = append(userSessions, session)
