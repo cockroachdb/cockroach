@@ -9,7 +9,10 @@ import (
 	"context"
 	gosql "database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +30,8 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/cockroachdb/errors"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 )
@@ -318,6 +323,149 @@ func TestStatusAPIListSessions(t *testing.T) {
 	session = getSessionWithTestAppName(&resp)
 	require.Equal(t, "SELECT _", session.LastActiveQueryNoConstants)
 	require.Equal(t, "SELECT 2", session.LastActiveQuery)
+}
+
+// listSessionsOverHTTP lists sessions as the admin or the non-admin test user,
+// through the status API endpoint at path, or the v2 API endpoint at path if v2
+// is set.
+func listSessionsOverHTTP(
+	t *testing.T, s serverutils.ApplicationLayerInterface, path string, v2, isAdmin bool,
+) []serverpb.Session {
+	t.Helper()
+	var resp serverpb.ListSessionsResponse
+	if !v2 {
+		require.NoError(t, srvtestutils.GetStatusJSONProtoWithAdminOption(s, path, &resp, isAdmin))
+		require.Empty(t, resp.Errors)
+		return resp.Sessions
+	}
+	client, err := s.GetAuthenticatedHTTPClient(isAdmin, serverutils.SingleTenantSession)
+	require.NoError(t, err)
+	httpResp, err := client.Get(s.AdminURL().WithPath(apiconstants.APIV2Path + path).String())
+	require.NoError(t, err)
+	defer httpResp.Body.Close()
+	body, err := io.ReadAll(httpResp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, httpResp.StatusCode, string(body))
+	require.NoError(t, json.Unmarshal(body, &resp))
+	require.Empty(t, resp.Errors)
+	return resp.Sessions
+}
+
+// TestListSessionsActiveQueryRedaction verifies that a VIEWACTIVITYREDACTED
+// user listing sessions sees other users' active queries without their
+// constants, whichever user the listing is filtered by, while admins see them
+// in full. A paused portal keeps the query active.
+func TestListSessionsActiveQueryRedaction(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+	ctx := context.Background()
+
+	srv := serverutils.StartServerOnly(t, base.TestServerArgs{})
+	defer srv.Stopper().Stop(ctx)
+	s := srv.ApplicationLayer()
+
+	// The non-admin HTTP user is created by its first request.
+	// VIEWCLUSTERMETADATA lets it use the v2 API's sessions endpoint.
+	listSessionsOverHTTP(t, s, "sessions", false /* v2 */, false /* isAdmin */)
+	noAdmin := apiconstants.TestingUserNameNoAdmin().Normalized()
+	runner := sqlutils.MakeSQLRunner(s.SQLConn(t))
+	runner.Exec(t, fmt.Sprintf("ALTER USER %s VIEWACTIVITYREDACTED", noAdmin))
+	runner.Exec(t, fmt.Sprintf("GRANT SYSTEM VIEWCLUSTERMETADATA TO %s", noAdmin))
+
+	type endpoint struct {
+		name string
+		// path is relative to the status prefix, or to the v2 API prefix if v2
+		// is set.
+		path string
+		v2   bool
+	}
+	// The paused portal's session belongs to root.
+	endpoints := []endpoint{
+		{name: "sessions", path: "sessions"},
+		{name: "sessions by username", path: "sessions?username=" + username.RootUser},
+		{name: "local sessions", path: "local_sessions"},
+		{name: "local sessions by username", path: "local_sessions?username=" + username.RootUser},
+	}
+	// The v2 API lists sessions only on the system tenant.
+	if s.Codec().ForSystemTenant() {
+		endpoints = append(endpoints,
+			endpoint{name: "v2 sessions", path: "sessions/", v2: true},
+			endpoint{name: "v2 sessions by username",
+				path: "sessions/?username=" + username.RootUser, v2: true},
+		)
+	}
+
+	const (
+		appName          = "active_query_redaction"
+		secret           = "c9secretvalue"
+		query            = "SELECT $1::STRING FROM generate_series(1, 2)"
+		queryNoConstants = "SELECT $1::STRING FROM ROWS FROM (generate_series(_, _))"
+	)
+	pgURL, cleanup := s.PGUrl(t)
+	defer cleanup()
+	conn, err := pgx.Connect(ctx, pgURL.String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	for _, stmt := range []string{
+		fmt.Sprintf("SET application_name = '%s'", appName),
+		"SET multiple_active_portals_enabled = true",
+		"BEGIN",
+	} {
+		_, err := conn.Exec(ctx, stmt)
+		require.NoError(t, err)
+	}
+	// Fetch one of the portal's two rows, so that it suspends with its query
+	// still active.
+	fe := conn.PgConn().Frontend()
+	fe.Send(&pgproto3.Parse{Query: query})
+	fe.Send(&pgproto3.Bind{Parameters: [][]byte{[]byte(secret)}})
+	fe.Send(&pgproto3.Execute{MaxRows: 1})
+	fe.Send(&pgproto3.Sync{})
+	require.NoError(t, fe.Flush())
+	suspended := false
+	for done := false; !done; {
+		msg, err := fe.Receive()
+		require.NoError(t, err)
+		switch msg := msg.(type) {
+		case *pgproto3.ErrorResponse:
+			t.Fatalf("executing the portal: %s", msg.Message)
+		case *pgproto3.PortalSuspended:
+			suspended = true
+		case *pgproto3.ReadyForQuery:
+			done = true
+		}
+	}
+	require.True(t, suspended, "the portal did not suspend")
+
+	// activeQueries returns the active queries of appName's session as the
+	// endpoint lists them for the viewer, or nil if it does not list the
+	// session.
+	activeQueries := func(t *testing.T, ep endpoint, isAdmin bool) []serverpb.ActiveQuery {
+		for _, session := range listSessionsOverHTTP(t, s, ep.path, ep.v2, isAdmin) {
+			if session.ApplicationName == appName {
+				return session.ActiveQueries
+			}
+		}
+		return nil
+	}
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			for _, viewer := range []struct {
+				name    string
+				isAdmin bool
+				sql     string
+			}{
+				{name: "redacted", isAdmin: false, sql: queryNoConstants},
+				{name: "admin", isAdmin: true, sql: query},
+			} {
+				t.Run(viewer.name, func(t *testing.T) {
+					queries := activeQueries(t, ep, viewer.isAdmin)
+					require.Len(t, queries, 1)
+					require.Equal(t, viewer.sql, queries[0].Sql)
+				})
+			}
+		})
+	}
 }
 
 func TestListClosedSessions(t *testing.T) {
