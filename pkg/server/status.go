@@ -237,7 +237,9 @@ func (b *baseStatusServer) getLocalSessions(
 			return
 		}
 
-		if !isAdmin && hasViewActivityRedacted && (reqUserNameNormalized != session.Username) {
+		// The caller, not the requested user, decides what is redacted:
+		// VIEWACTIVITYREDACTED callers may request any user's sessions.
+		if !isAdmin && hasViewActivityRedacted && sessionUser.Normalized() != session.Username {
 			// Remove queries with constants if user doesn't have correct privileges.
 			// Note that users can have both VIEWACTIVITYREDACTED and VIEWACTIVITY,
 			// with the former taking precedence.
