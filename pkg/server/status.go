@@ -240,14 +240,17 @@ func (b *baseStatusServer) getLocalSessions(
 		// The caller, not the requested user, decides what is redacted:
 		// VIEWACTIVITYREDACTED callers may request any user's sessions.
 		if !isAdmin && hasViewActivityRedacted && sessionUser.Normalized() != session.Username {
-			// Remove queries with constants if user doesn't have correct privileges.
-			// Note that users can have both VIEWACTIVITYREDACTED and VIEWACTIVITY,
-			// with the former taking precedence. Redact a copy of the active
-			// queries: closed sessions share theirs with the closed session
-			// cache, which serves every request.
+			// Remove queries' constants and bound placeholder values if user doesn't
+			// have correct privileges. Note that users can have both
+			// VIEWACTIVITYREDACTED and VIEWACTIVITY, with the former taking
+			// precedence. Redact a copy of the active queries: closed sessions share
+			// theirs with the closed session cache, which serves every request.
 			queries := slices.Clone(session.ActiveQueries)
 			for idx := range queries {
 				queries[idx].Sql = queries[idx].SqlNoConstants
+				if n := len(queries[idx].Placeholders); n > 0 {
+					queries[idx].Placeholders = slices.Repeat([]string{tree.RedactedValueSubstitution}, n)
+				}
 			}
 			session.ActiveQueries = queries
 			session.LastActiveQuery = session.LastActiveQueryNoConstants
