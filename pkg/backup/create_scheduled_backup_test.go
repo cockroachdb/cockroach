@@ -112,8 +112,10 @@ func newTestHelper(t *testing.T, testKnobs ...func(*base.TestingKnobs)) (*testHe
 	th.sqlDB.Exec(t, `SET CLUSTER SETTING kv.closed_timestamp.target_duration = '100ms'`) // speeds up test
 
 	return th, func() {
-		dirCleanupFn()
+		// Stop the server first so that jobs still running never see the
+		// external IO directory disappear.
 		s.Stopper().Stop(context.Background())
+		dirCleanupFn()
 	}
 }
 
