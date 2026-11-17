@@ -1,8 +1,12 @@
-# LogicTest: local
+# LogicTest: local !metamorphic-batch-sizes
 
 # Restricted to one config: KV traces are config-specific, and every race subtest
 # names its isolation level explicitly rather than relying on the config default,
 # so the other configs would only cost CI time.
+#
+# Metamorphic batch sizes are disabled because a small metamorphic
+# default-batch-bytes-limit makes KV return a resume span partway through a
+# multi-family row, which adds an extra Scan line to the expected KV traces.
 #
 # The kvtrace subtests come first so that appending scenarios below cannot shift
 # the table IDs their expected traces hard-code. The race subtests that follow
