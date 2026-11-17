@@ -2035,7 +2035,14 @@ func runSetupSplitSnapshotRace(
 	ctx := context.Background()
 	tc := testcluster.StartTestCluster(t, numServers,
 		base.TestClusterArgs{
-			ReplicationMode:   base.ReplicationManual,
+			ReplicationMode: base.ReplicationManual,
+			ServerArgs: base.TestServerArgs{
+				// DRPC on this branch can deadlock a connection when an RPC is
+				// soft-canceled before its invoke is sent, which hangs this test
+				// as nodes are stopped. DRPC is experimental and unsupported on
+				// this release, so pin gRPC. See cockroachlabs/cockroach#16556.
+				DefaultDRPCOption: base.TestDRPCDisabled,
+			},
 			ServerArgsPerNode: stickyServerArgs,
 		})
 	defer tc.Stopper().Stop(ctx)
