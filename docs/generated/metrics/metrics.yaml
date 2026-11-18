@@ -11,7 +11,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.aggregator_progress
       exported_name: changefeed_aggregator_progress
       description: The earliest timestamp up to which any aggregator is guaranteed to have emitted all values for
@@ -20,7 +20,7 @@ layers:
       unit: TIMESTAMP_NS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.backfill_count
       exported_name: changefeed_backfill_count
       description: Number of changefeeds currently executing backfill
@@ -30,7 +30,7 @@ layers:
       aggregation: AVG
       derivative: NONE
       visibility: SUPPORT
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.backfill_pending_ranges
       exported_name: changefeed_backfill_pending_ranges
       description: Number of ranges in an ongoing backfill that are yet to be fully emitted
@@ -39,7 +39,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.batch_reduction_count
       exported_name: changefeed_batch_reduction_count
       description: Number of times a changefeed aggregator node attempted to reduce the size of message batches it emitted to the sink
@@ -48,7 +48,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.allocated_mem
       exported_name: changefeed_buffer_entries_allocated_mem
       description: Current quota pool memory allocation
@@ -57,7 +57,7 @@ layers:
       unit: BYTES
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.flush.aggregator
       exported_name: changefeed_buffer_entries_flush_aggregator
       labeled_name: 'changefeed.buffer_entries.flush{buffer_type: aggregator}'
@@ -67,7 +67,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.flush.rangefeed
       exported_name: changefeed_buffer_entries_flush_rangefeed
       labeled_name: 'changefeed.buffer_entries.flush{buffer_type: rangefeed}'
@@ -77,7 +77,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.in.aggregator
       exported_name: changefeed_buffer_entries_in_aggregator
       labeled_name: 'changefeed.buffer_entries.in{buffer_type: aggregator}'
@@ -87,7 +87,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.in.rangefeed
       exported_name: changefeed_buffer_entries_in_rangefeed
       labeled_name: 'changefeed.buffer_entries.in{buffer_type: rangefeed}'
@@ -97,7 +97,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.kv.aggregator
       exported_name: changefeed_buffer_entries_kv_aggregator
       labeled_name: 'changefeed.buffer_entries.kv{buffer_type: aggregator}'
@@ -107,7 +107,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.kv.rangefeed
       exported_name: changefeed_buffer_entries_kv_rangefeed
       labeled_name: 'changefeed.buffer_entries.kv{buffer_type: rangefeed}'
@@ -117,7 +117,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.out.aggregator
       exported_name: changefeed_buffer_entries_out_aggregator
       labeled_name: 'changefeed.buffer_entries.out{buffer_type: aggregator}'
@@ -127,7 +127,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.out.rangefeed
       exported_name: changefeed_buffer_entries_out_rangefeed
       labeled_name: 'changefeed.buffer_entries.out{buffer_type: rangefeed}'
@@ -137,7 +137,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.released.aggregator
       exported_name: changefeed_buffer_entries_released_aggregator
       labeled_name: 'changefeed.buffer_entries.released{buffer_type: aggregator}'
@@ -147,7 +147,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.released.rangefeed
       exported_name: changefeed_buffer_entries_released_rangefeed
       labeled_name: 'changefeed.buffer_entries.released{buffer_type: rangefeed}'
@@ -157,7 +157,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.resolved.aggregator
       exported_name: changefeed_buffer_entries_resolved_aggregator
       labeled_name: 'changefeed.buffer_entries.resolved{buffer_type: aggregator}'
@@ -167,7 +167,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries.resolved.rangefeed
       exported_name: changefeed_buffer_entries_resolved_rangefeed
       labeled_name: 'changefeed.buffer_entries.resolved{buffer_type: rangefeed}'
@@ -177,7 +177,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries_mem.acquired
       exported_name: changefeed_buffer_entries_mem_acquired
       description: Total amount of memory acquired for entries as they enter the system
@@ -186,7 +186,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_entries_mem.released
       exported_name: changefeed_buffer_entries_mem_released
       description: Total amount of memory released by the entries after they have been emitted
@@ -195,7 +195,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_pushback_nanos.aggregator
       exported_name: changefeed_buffer_pushback_nanos_aggregator
       labeled_name: 'changefeed.buffer_pushback_nanos{buffer_type: aggregator}'
@@ -205,7 +205,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.buffer_pushback_nanos.rangefeed
       exported_name: changefeed_buffer_pushback_nanos_rangefeed
       labeled_name: 'changefeed.buffer_pushback_nanos{buffer_type: rangefeed}'
@@ -215,7 +215,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.bytes.messages_pushback_nanos
       exported_name: changefeed_bytes_messages_pushback_nanos
       description: Total time spent throttled for bytes quota
@@ -224,7 +224,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.checkpoint.create_nanos
       exported_name: changefeed_checkpoint_create_nanos
       description: Time it takes to create a changefeed checkpoint
@@ -233,7 +233,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.checkpoint.span_count
       exported_name: changefeed_checkpoint_span_count
       description: Number of spans in a changefeed checkpoint
@@ -242,7 +242,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.checkpoint.timestamp_count
       exported_name: changefeed_checkpoint_timestamp_count
       description: Number of unique timestamps in a changefeed checkpoint
@@ -251,7 +251,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.checkpoint.total_bytes
       exported_name: changefeed_checkpoint_total_bytes
       description: Total size of a changefeed checkpoint
@@ -260,7 +260,7 @@ layers:
       unit: BYTES
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.checkpoint_hist_nanos
       exported_name: changefeed_checkpoint_hist_nanos
       description: Time spent checkpointing changefeed progress
@@ -269,7 +269,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.checkpoint_progress
       exported_name: changefeed_checkpoint_progress
       description: The earliest timestamp of any changefeed's persisted checkpoint (values prior to this timestamp will never need to be re-emitted)
@@ -278,7 +278,7 @@ layers:
       unit: TIMESTAMP_NS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.cloudstorage_buffered_bytes
       exported_name: changefeed_cloudstorage_buffered_bytes
       description: The number of bytes buffered in cloudstorage sink files which have not been emitted yet
@@ -287,7 +287,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.commit_latency
       exported_name: changefeed_commit_latency
       description: 'Event commit latency: a difference between event MVCC timestamp and the time it was acknowledged by the downstream sink. If the sink batches events, then the difference between the oldest event in the batch and acknowledgement is recorded. Excludes latency during backfill.'
@@ -298,7 +298,7 @@ layers:
       derivative: NONE
       how_to_use: This metric provides a useful context when assessing the state of changefeeds. This metric characterizes the end-to-end lag between a committed change and that change applied at the destination.
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.emitted_batch_sizes
       exported_name: changefeed_emitted_batch_sizes
       description: Size of batches emitted emitted by all feeds
@@ -307,7 +307,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.emitted_bytes
       exported_name: changefeed_emitted_bytes
       description: Bytes emitted by all feeds
@@ -318,7 +318,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: This metric provides a useful context when assessing the state of changefeeds. This metric characterizes the throughput bytes being streamed from the CockroachDB cluster.
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.emitted_messages
       exported_name: changefeed_emitted_messages
       description: Messages emitted by all feeds
@@ -329,7 +329,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: This metric provides a useful context when assessing the state of changefeeds. This metric characterizes the rate of changes being streamed from the CockroachDB cluster.
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.error_retries
       exported_name: changefeed_error_retries
       description: Total retryable errors encountered by all changefeeds
@@ -340,7 +340,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: This metric tracks transient changefeed errors. Alert on "too many" errors, such as 50 retries in 15 minutes. For example, during a rolling upgrade this counter will increase because the changefeed jobs will restart following node restarts. There is an exponential backoff, up to 10 minutes. But if there is no rolling upgrade in process or other cluster maintenance, and the error rate is high, investigate the changefeed job.
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.failures
       exported_name: changefeed_failures
       description: Total number of changefeed jobs which have failed
@@ -351,7 +351,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: This metric tracks the permanent changefeed job failures that the jobs system will not try to restart. Any increase in this counter should be investigated. An alert on this metric is recommended.
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.filtered_messages
       exported_name: changefeed_filtered_messages
       description: Messages filtered out by all feeds. This count does not include the number of messages that may be filtered due to the range constraints.
@@ -360,7 +360,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.flush.messages_pushback_nanos
       exported_name: changefeed_flush_messages_pushback_nanos
       description: Total time spent throttled for flush quota
@@ -369,7 +369,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.flush_hist_nanos
       exported_name: changefeed_flush_hist_nanos
       description: Time spent flushing messages across all changefeeds
@@ -378,7 +378,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.flushed_bytes
       exported_name: changefeed_flushed_bytes
       description: Bytes emitted by all feeds; maybe different from changefeed.emitted_bytes when compression is enabled
@@ -387,7 +387,7 @@ layers:
       unit: BYTES
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.flushes
       exported_name: changefeed_flushes
       description: Total flushes across all feeds.
@@ -396,7 +396,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.forwarded_resolved_messages
       exported_name: changefeed_forwarded_resolved_messages
       description: Resolved timestamps forwarded from the change aggregator to the change frontier
@@ -405,7 +405,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.frontier_updates
       exported_name: changefeed_frontier_updates
       description: Number of change frontier updates across all feeds
@@ -414,7 +414,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.internal_retry_message_count
       exported_name: changefeed_internal_retry_message_count
       description: Number of messages for which an attempt to retry them within an aggregator node was made.
@@ -423,7 +423,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.kafka_throttling_hist_nanos
       exported_name: changefeed_kafka_throttling_hist_nanos
       description: Time spent in throttling due to exceeding kafka quota
@@ -432,7 +432,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.lagging_ranges
       exported_name: changefeed_lagging_ranges
       description: The number of ranges considered to be lagging behind
@@ -441,7 +441,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.max_behind_nanos
       exported_name: changefeed_max_behind_nanos
       description: The most any changefeed's persisted checkpoint is behind the present
@@ -451,7 +451,7 @@ layers:
       aggregation: AVG
       derivative: NONE
       visibility: SUPPORT
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.message_size_hist
       exported_name: changefeed_message_size_hist
       description: Message size histogram
@@ -460,7 +460,7 @@ layers:
       unit: BYTES
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.messages.messages_pushback_nanos
       exported_name: changefeed_messages_messages_pushback_nanos
       description: Total time spent throttled for messages quota
@@ -469,7 +469,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.network.bytes_in
       exported_name: changefeed_network_bytes_in
       description: The number of bytes received from the network by changefeeds
@@ -478,7 +478,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.network.bytes_out
       exported_name: changefeed_network_bytes_out
       description: The number of bytes sent over the network by changefeeds
@@ -487,7 +487,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.nprocs_consume_event_nanos
       exported_name: changefeed_nprocs_consume_event_nanos
       description: Total time spent waiting to add an event to the parallel consumer
@@ -496,7 +496,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.nprocs_flush_nanos
       exported_name: changefeed_nprocs_flush_nanos
       description: Total time spent idle waiting for the parallel consumer to flush
@@ -505,7 +505,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.nprocs_in_flight_count
       exported_name: changefeed_nprocs_in_flight_count
       description: Number of buffered events in the parallel consumer
@@ -514,7 +514,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.parallel_io_in_flight_keys
       exported_name: changefeed_parallel_io_in_flight_keys
       description: The number of keys currently in-flight which may contend with batches pending to be emitted
@@ -523,7 +523,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.parallel_io_pending_rows
       exported_name: changefeed_parallel_io_pending_rows
       description: Number of rows which are blocked from being sent due to conflicting in-flight keys.
@@ -532,7 +532,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.parallel_io_queue_nanos
       exported_name: changefeed_parallel_io_queue_nanos
       description: Time that outgoing requests to the sink spend waiting in a queue due to in-flight requests with conflicting keys.
@@ -541,7 +541,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.parallel_io_result_queue_nanos
       exported_name: changefeed_parallel_io_result_queue_nanos
       description: Time that incoming results from the sink spend waiting in parallel io emitter before they are acknowledged by the changefeed
@@ -550,7 +550,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.parallel_io_workers
       exported_name: changefeed_parallel_io_workers
       description: The number of workers in the ParallelIO
@@ -559,7 +559,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.progress_skew.span
       exported_name: changefeed_progress_skew_span
       description: The time difference between the fastest and slowest span's resolved timestamp
@@ -568,7 +568,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.progress_skew.table
       exported_name: changefeed_progress_skew_table
       description: The time difference between the fastest and slowest table's resolved timestamp
@@ -577,7 +577,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.queue_time_nanos
       exported_name: changefeed_queue_time_nanos
       description: Time KV event spent waiting to be processed
@@ -586,7 +586,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.running
       exported_name: changefeed_running
       description: Number of currently running changefeeds, including sinkless
@@ -597,7 +597,7 @@ layers:
       derivative: NONE
       how_to_use: This metric tracks the total number of all running changefeeds.
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.schema_registry.registrations
       exported_name: changefeed_schema_registry_registrations
       description: Number of registration attempts with the schema registry.
@@ -606,7 +606,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.schema_registry.retry_count
       exported_name: changefeed_schema_registry_retry_count
       description: Number of retries encountered when sending requests to the schema registry.
@@ -615,7 +615,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.schemafeed.table_history_scans
       exported_name: changefeed_schemafeed_table_history_scans
       description: The number of table history scans during polling
@@ -624,7 +624,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.schemafeed.table_metadata_nanos
       exported_name: changefeed_schemafeed_table_metadata_nanos
       description: Time blocked while verifying table metadata histories
@@ -633,7 +633,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.sink_backpressure_nanos
       exported_name: changefeed_sink_backpressure_nanos
       description: Time spent waiting for quota when emitting to the sink (back-pressure). Only populated for sinks using the batching_sink wrapper. As of writing, this includes Kafka (v2), Pub/Sub (v2), and Webhook (v2).
@@ -642,7 +642,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.sink_batch_hist_nanos
       exported_name: changefeed_sink_batch_hist_nanos
       description: Time spent batched in the sink buffer before being flushed and acknowledged.
@@ -651,7 +651,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.sink_errors
       exported_name: changefeed_sink_errors
       description: Number of changefeed errors caused by the sink
@@ -660,7 +660,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.sink_io_inflight
       exported_name: changefeed_sink_io_inflight
       description: The number of keys currently inflight as IO requests being sent to the sink
@@ -669,7 +669,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.size_based_flushes
       exported_name: changefeed_size_based_flushes
       description: Total size based flushes across all feeds.
@@ -678,7 +678,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.checkpoint_job_progress.latency
       exported_name: changefeed_stage_checkpoint_job_progress_latency
       labeled_name: 'changefeed.stage.latency{name: checkpoint_job_progress}'
@@ -688,7 +688,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.downstream_client_send.latency
       exported_name: changefeed_stage_downstream_client_send_latency
       labeled_name: 'changefeed.stage.latency{name: downstream_client_send}'
@@ -698,7 +698,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.emit_row.latency
       exported_name: changefeed_stage_emit_row_latency
       labeled_name: 'changefeed.stage.latency{name: emit_row}'
@@ -708,7 +708,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.encode.latency
       exported_name: changefeed_stage_encode_latency
       labeled_name: 'changefeed.stage.latency{name: encode}'
@@ -718,7 +718,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.frontier_persistence.latency
       exported_name: changefeed_stage_frontier_persistence_latency
       labeled_name: 'changefeed.stage.latency{name: frontier_persistence}'
@@ -728,7 +728,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.kv_feed_buffer.latency
       exported_name: changefeed_stage_kv_feed_buffer_latency
       labeled_name: 'changefeed.stage.latency{name: kv_feed_buffer}'
@@ -738,7 +738,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.kv_feed_wait_for_table_event.latency
       exported_name: changefeed_stage_kv_feed_wait_for_table_event_latency
       labeled_name: 'changefeed.stage.latency{name: kv_feed_wait_for_table_event}'
@@ -748,7 +748,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.pts.create.latency
       exported_name: changefeed_stage_pts_create_latency
       labeled_name: 'changefeed.stage.pts.latency{name: create}'
@@ -758,7 +758,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.pts.manage.latency
       exported_name: changefeed_stage_pts_manage_latency
       labeled_name: 'changefeed.stage.pts.latency{name: manage}'
@@ -768,7 +768,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.pts.manage_error.latency
       exported_name: changefeed_stage_pts_manage_error_latency
       labeled_name: 'changefeed.stage.pts.latency{name: manage_error}'
@@ -778,7 +778,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.rangefeed_buffer_checkpoint.latency
       exported_name: changefeed_stage_rangefeed_buffer_checkpoint_latency
       labeled_name: 'changefeed.stage.latency{name: rangefeed_buffer_checkpoint}'
@@ -788,7 +788,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.stage.rangefeed_buffer_value.latency
       exported_name: changefeed_stage_rangefeed_buffer_value_latency
       labeled_name: 'changefeed.stage.latency{name: rangefeed_buffer_value}'
@@ -798,7 +798,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.total_ranges
       exported_name: changefeed_total_ranges
       description: The total number of ranges being watched by changefeed aggregators
@@ -807,7 +807,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.usage.error_count
       exported_name: changefeed_usage_error_count
       description: Count of errors encountered while generating usage metrics for changefeeds
@@ -816,7 +816,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.usage.query_duration
       exported_name: changefeed_usage_query_duration
       description: Time taken by the queries used to generate usage metrics for changefeeds
@@ -825,7 +825,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: changefeed.usage.table_bytes
       exported_name: changefeed_usage_table_bytes
       description: Aggregated number of bytes of data per table watched by changefeeds
@@ -834,7 +834,7 @@ layers:
       unit: BYTES
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: jobs.changefeed.currently_paused
       exported_name: jobs_changefeed_currently_paused
       labeled_name: 'jobs{name: changefeed, status: currently_paused}'
@@ -919,7 +919,7 @@ layers:
       derivative: NONE
       how_to_use: track the latency of of applying events from source to destination
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_dlqed
       exported_name: logical_replication_events_dlqed
       description: Row update events sent to DLQ
@@ -930,7 +930,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: track events sent to the dead letter queue
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_ingested
       exported_name: logical_replication_events_ingested
       description: Events ingested by all replication jobs
@@ -941,7 +941,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: track events (e.g. updates, deletes, inserts) ingested
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.logical_bytes
       exported_name: logical_replication_logical_bytes
       description: Logical bytes (sum of keys + values) received by all replication jobs
@@ -952,7 +952,7 @@ layers:
       derivative: NON_NEGATIVE_DERIVATIVE
       how_to_use: track logical data replication throughput
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.replicated_time_seconds
       exported_name: logical_replication_replicated_time_seconds
       description: The replicated time of the logical replication stream in seconds since the unix epoch.
@@ -963,7 +963,7 @@ layers:
       derivative: NONE
       how_to_use: Track replication lag via current time - logical_replication.replicated_time_seconds
       visibility: ESSENTIAL
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
   - name: NETWORKING
     metrics:
     - name: clock-offset.meannanos
@@ -7554,7 +7554,7 @@ layers:
       unit: NANOSECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.catchup_ranges
       exported_name: logical_replication_catchup_ranges
       description: Source side ranges undergoing catch up scans (inaccurate with multiple LDR jobs)
@@ -7563,7 +7563,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.catchup_ranges_by_label
       exported_name: logical_replication_catchup_ranges_by_label
       description: Source side ranges undergoing catch up scans
@@ -7572,7 +7572,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.checkpoint_events_ingested
       exported_name: logical_replication_checkpoint_events_ingested
       description: Checkpoint events ingested by all replication jobs
@@ -7581,7 +7581,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_dlqed_age
       exported_name: logical_replication_events_dlqed_age
       labeled_name: 'logical_replication.events{type: dlqed_age}'
@@ -7591,7 +7591,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_dlqed_by_label
       exported_name: logical_replication_events_dlqed_by_label
       description: Row update events sent to DLQ by label
@@ -7600,7 +7600,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_dlqed_errtype
       exported_name: logical_replication_events_dlqed_errtype
       labeled_name: 'logical_replication.events{type: dlqed_errtype}'
@@ -7610,7 +7610,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_dlqed_space
       exported_name: logical_replication_events_dlqed_space
       labeled_name: 'logical_replication.events{type: dlqed_space}'
@@ -7620,7 +7620,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_ingested_by_label
       exported_name: logical_replication_events_ingested_by_label
       description: Events ingested by all replication jobs by label
@@ -7629,7 +7629,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_initial_failure
       exported_name: logical_replication_events_initial_failure
       labeled_name: 'logical_replication.events{type: initial_failure}'
@@ -7639,7 +7639,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_initial_success
       exported_name: logical_replication_events_initial_success
       labeled_name: 'logical_replication.events{type: initial_success}'
@@ -7649,7 +7649,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_retry_failure
       exported_name: logical_replication_events_retry_failure
       labeled_name: 'logical_replication.events{type: retry_failure}'
@@ -7659,7 +7659,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.events_retry_success
       exported_name: logical_replication_events_retry_success
       labeled_name: 'logical_replication.events{type: retry_success}'
@@ -7669,7 +7669,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.kv.update_too_old
       exported_name: logical_replication_kv_update_too_old
       description: Total number of updates that were not applied because they were too old
@@ -7678,7 +7678,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.kv.value_refreshes
       exported_name: logical_replication_kv_value_refreshes
       description: Total number of batches that refreshed the previous value
@@ -7687,7 +7687,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.replan_count
       exported_name: logical_replication_replan_count
       description: Total number of dist sql replanning events
@@ -7696,7 +7696,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.replicated_time_by_label
       exported_name: logical_replication_replicated_time_by_label
       description: Replicated time of the logical replication stream by label
@@ -7705,7 +7705,7 @@ layers:
       unit: SECONDS
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.retry_queue_bytes
       exported_name: logical_replication_retry_queue_bytes
       description: Logical bytes (sum of keys+values) in the retry queue
@@ -7714,7 +7714,7 @@ layers:
       unit: BYTES
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.retry_queue_events
       exported_name: logical_replication_retry_queue_events
       description: Row update events in the retry queue
@@ -7723,7 +7723,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.scanning_ranges
       exported_name: logical_replication_scanning_ranges
       description: Source side ranges undergoing an initial scan (inaccurate with multiple LDR jobs)
@@ -7732,7 +7732,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: logical_replication.scanning_ranges_by_label
       exported_name: logical_replication_scanning_ranges_by_label
       description: Source side ranges undergoing an initial scan
@@ -7741,7 +7741,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/cdc
+      owner: cockroachlabs/disaster-recovery
     - name: obs.clustermetrics.flush.count
       exported_name: obs_clustermetrics_flush_count
       description: Number of cluster metrics flush operations
