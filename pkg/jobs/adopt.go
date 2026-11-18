@@ -46,14 +46,16 @@ const (
 	// non-terminal jobs.
 	NonTerminalStateTupleString = `(` + nonTerminalStateList + `)`
 
-	claimQuery = `
+	// claimQuery claims the newest unclaimed jobs; claimOldestQuery claims the
+	// oldest. See Registry.claimOldestFirst.
+	claimQuery       = updateClaimableJobs + ` ORDER BY created DESC LIMIT $3 RETURNING id`
+	claimOldestQuery = updateClaimableJobs + ` ORDER BY created ASC LIMIT $3 RETURNING id`
+
+	updateClaimableJobs = `
    UPDATE system.jobs
       SET claim_session_id = $1, claim_instance_id = $2
     WHERE ((claim_session_id IS NULL)
-      AND (status IN ` + claimableStateTupleString + `))
- ORDER BY created DESC
-    LIMIT $3
-RETURNING id;`
+      AND (status IN ` + claimableStateTupleString + `))`
 )
 
 // maybeDumpTrace will conditionally persist the trace recording of the job's
@@ -93,6 +95,13 @@ func (r *Registry) claimJobs(ctx context.Context, s sqlliveness.Session) error {
 	ctx, cancel := context.WithDeadlineCause(ctx, timeutil.Now().Add(timeout), errors.New("claim jobs transaction took too long"))
 	defer cancel()
 
+	oldestFirst := r.claimOldestFirst
+	r.claimOldestFirst = !oldestFirst
+	query := claimQuery
+	if oldestFirst {
+		query = claimOldestQuery
+	}
+
 	return r.db.Txn(ctx, func(ctx context.Context, txn isql.Txn) error {
 		// Run the claim transaction at low priority to ensure that it does not
 		// contend with foreground reads.
@@ -100,7 +109,7 @@ func (r *Registry) claimJobs(ctx context.Context, s sqlliveness.Session) error {
 			return errors.WithAssertionFailure(err)
 		}
 		numRows, err := txn.Exec(
-			ctx, "claim-jobs", txn.KV(), claimQuery,
+			ctx, "claim-jobs", txn.KV(), query,
 			s.ID().UnsafeBytes(), r.ID(), maxAdoptionsPerLoop)
 		if err != nil {
 			return errors.Wrap(err, "could not query jobs table")

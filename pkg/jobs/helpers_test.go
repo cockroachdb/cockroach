@@ -84,6 +84,7 @@ func (j *Job) TestingCurrentState(ctx context.Context) (State, error) {
 
 const (
 	AdoptQuery               = claimQuery
+	AdoptOldestQuery         = claimOldestQuery
 	CancelQuery              = pauseAndCancelUpdate
 	RemoveClaimsQuery        = removeClaimsForDeadSessionsQuery
 	ProcessJobsQuery         = processQuery
