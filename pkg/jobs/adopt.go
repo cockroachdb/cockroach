@@ -53,13 +53,21 @@ const (
 	NonTerminalStateTupleString = `(` + nonTerminalStateList + `)`
 
 	// GetClaimableJobsQuery is the first part of the new two-query claim approach
-	// that uses SELECT FOR UPDATE to prevent deadlock.
-	GetClaimableJobsQuery = `
- SELECT id FROM system.jobs
+	// that uses SELECT FOR UPDATE to prevent deadlock. It selects the newest
+	// unclaimed jobs; getClaimableOldestJobsQuery selects the oldest. See
+	// Registry.claimOldestFirst.
+	GetClaimableJobsQuery       = selectClaimableJobs + ` ORDER BY created DESC LIMIT $1 FOR UPDATE`
+	getClaimableOldestJobsQuery = selectClaimableJobs + ` ORDER BY created ASC LIMIT $1 FOR UPDATE`
+
+	// claimableJobsFilter matches the jobs that the claim queries may claim.
+	// The claim queries differ only in their claim approach and in whether
+	// they claim the newest or the oldest of these jobs.
+	claimableJobsFilter = `
     WHERE ((claim_session_id IS NULL)
-      AND (status IN ` + claimableStateTupleString + `))
- ORDER BY created DESC
-    LIMIT $1 FOR UPDATE`
+      AND (status IN ` + claimableStateTupleString + `))`
+
+	selectClaimableJobs = `
+ SELECT id FROM system.jobs` + claimableJobsFilter
 
 	// claimJobsQuery is the second part of the new two-query claim approach.
 	claimJobsQuery = `
@@ -69,14 +77,12 @@ const (
 
 	// legacyClaimQuery is the old single-query approach that can deadlock
 	// when multiple nodes acquire locks across ranges in parallel.
-	legacyClaimQuery = `
+	legacyClaimQuery       = updateClaimableJobs + ` ORDER BY created DESC LIMIT $3 RETURNING id`
+	legacyClaimOldestQuery = updateClaimableJobs + ` ORDER BY created ASC LIMIT $3 RETURNING id`
+
+	updateClaimableJobs = `
    UPDATE system.jobs
-      SET claim_session_id = $1, claim_instance_id = $2
-    WHERE ((claim_session_id IS NULL)
-      AND (status IN ` + claimableStateTupleString + `))
- ORDER BY created DESC
-    LIMIT $3
-RETURNING id;`
+      SET claim_session_id = $1, claim_instance_id = $2` + claimableJobsFilter
 )
 
 // maybeDumpTrace will conditionally persist the trace recording of the job's
@@ -118,9 +124,20 @@ func (r *Registry) claimJobs(ctx context.Context, s sqlliveness.Session) error {
 	ctx, cancel := context.WithDeadlineCause(ctx, timeutil.Now().Add(timeout), errors.New("claim jobs transaction took too long"))
 	defer cancel()
 
+	oldestFirst := r.claimOldestFirst
+	r.claimOldestFirst = !oldestFirst
+
 	useSelectForUpdate := UseSelectForUpdate.Get(&r.settings.SV)
 	if !useSelectForUpdate {
-		return r.claimJobsLegacy(ctx, s)
+		query := legacyClaimQuery
+		if oldestFirst {
+			query = legacyClaimOldestQuery
+		}
+		return r.claimJobsLegacy(ctx, s, query)
+	}
+	query := GetClaimableJobsQuery
+	if oldestFirst {
+		query = getClaimableOldestJobsQuery
 	}
 
 	return r.db.Txn(ctx, func(ctx context.Context, txn isql.Txn) (retErr error) {
@@ -130,7 +147,7 @@ func (r *Registry) claimJobs(ctx context.Context, s sqlliveness.Session) error {
 			return errors.WithAssertionFailure(err)
 		}
 
-		it, err := r.db.Executor().QueryIteratorEx(ctx, "get-claimable-jobs", txn.KV(), sessiondata.NodeUserSessionDataOverride, GetClaimableJobsQuery, maxAdoptionsPerLoop.Get(&r.settings.SV))
+		it, err := r.db.Executor().QueryIteratorEx(ctx, "get-claimable-jobs", txn.KV(), sessiondata.NodeUserSessionDataOverride, query, maxAdoptionsPerLoop.Get(&r.settings.SV))
 
 		if err != nil {
 			return errors.Wrap(err, "could not query jobs table")
@@ -171,7 +188,9 @@ func (r *Registry) claimJobs(ctx context.Context, s sqlliveness.Session) error {
 	})
 }
 
-func (r *Registry) claimJobsLegacy(ctx context.Context, s sqlliveness.Session) error {
+// claimJobsLegacy claims jobs with query, which is legacyClaimQuery or
+// legacyClaimOldestQuery.
+func (r *Registry) claimJobsLegacy(ctx context.Context, s sqlliveness.Session, query string) error {
 	return r.db.Txn(ctx, func(ctx context.Context, txn isql.Txn) error {
 		// Run the claim transaction at low priority to ensure that it does not
 		// contend with foreground reads.
@@ -179,7 +198,7 @@ func (r *Registry) claimJobsLegacy(ctx context.Context, s sqlliveness.Session) e
 			return errors.WithAssertionFailure(err)
 		}
 		numRows, err := txn.Exec(
-			ctx, "claim-jobs", txn.KV(), legacyClaimQuery,
+			ctx, "claim-jobs", txn.KV(), query,
 			s.ID().UnsafeBytes(), r.ID(), maxAdoptionsPerLoop.Get(&r.settings.SV),
 		)
 		if err != nil {

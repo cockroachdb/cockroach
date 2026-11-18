@@ -649,7 +649,9 @@ func TestRegistryUsePartialIndex(t *testing.T) {
 	}{
 		{"remove claims", RemoveClaimsQuery, []interface{}{sid, lim}},
 		{"get claimable jobs", GetClaimableJobsQuery, []interface{}{lim}},
+		{"get claimable oldest jobs", getClaimableOldestJobsQuery, []interface{}{lim}},
 		{"claim jobs legacy", legacyClaimQuery, []interface{}{sid, iid, lim}},
+		{"claim oldest jobs legacy", legacyClaimOldestQuery, []interface{}{sid, iid, lim}},
 		{"process claimed jobs", ProcessJobsQuery, []interface{}{sid, iid}},
 		{"serve cancel and pause", CancelQuery, []interface{}{sid, iid}},
 	} {
@@ -1272,4 +1274,82 @@ func TestGetClaimedResumerFromRegistry(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resumer.OnFailOrCancel(ctx, nil, nil))
 	require.Equal(t, 1, counter)
+}
+
+// TestClaimJobsReachesOldestJob checks that the claim loop reaches the oldest
+// unclaimed job even when newer jobs keep losing their claims faster than the
+// loop can claim them, as happens when many newer jobs fail and retry.
+func TestClaimJobsReachesOldestJob(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	// The registry's own loops are off, so this test is the only caller of
+	// claimJobs.
+	s, sqlDB, _ := serverutils.StartServer(t, base.TestServerArgs{
+		Knobs: base.TestingKnobs{
+			JobsTestingKnobs: &TestingKnobs{DisableRegistryLifecycleManagement: true},
+		},
+	})
+	defer s.Stopper().Stop(ctx)
+	tdb := sqlutils.MakeSQLRunner(sqlDB)
+	r := s.JobRegistry().(*Registry)
+	session, err := r.sqlInstance.Session(ctx)
+	require.NoError(t, err)
+
+	const limit = 2
+	maxAdoptionsPerLoop.Override(ctx, &r.settings.SV, limit)
+
+	const (
+		oldJobID   = jobspb.JobID(1 << 50)
+		churnJobID = jobspb.JobID(1 << 51)
+	)
+	insertUnclaimed := func(id jobspb.JobID, created time.Time) {
+		tdb.Exec(t, `
+INSERT INTO system.jobs (id, status, job_type, created) VALUES ($1, $2, $3, $4)`,
+			id, StateRunning, jobspb.TypeImport.String(), created)
+	}
+	isClaimed := func(id jobspb.JobID) bool {
+		var claimed bool
+		tdb.QueryRow(t,
+			`SELECT claim_session_id IS NOT NULL FROM system.jobs WHERE id = $1`, id,
+		).Scan(&claimed)
+		return claimed
+	}
+
+	// The old job predates every other job. The churn jobs are newer than
+	// every other job, and there are always more of them than one loop can
+	// claim, so a loop that only claims newest-first never reaches the old
+	// job.
+	insertUnclaimed(oldJobID, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
+	churnBase := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	numChurn := 0
+	addChurnJob := func() {
+		insertUnclaimed(churnJobID+jobspb.JobID(numChurn), churnBase.Add(time.Duration(numChurn)*time.Second))
+		numChurn++
+	}
+	for range 2 * limit {
+		addChurnJob()
+	}
+
+	newestChurnJob := func() jobspb.JobID { return churnJobID + jobspb.JobID(numChurn-1) }
+
+	// The first loop claims newest-first: the two newest churn jobs, and
+	// not the old job.
+	require.NoError(t, r.claimJobs(ctx, session))
+	require.True(t, isClaimed(newestChurnJob()))
+	require.True(t, isClaimed(newestChurnJob()-1))
+	require.False(t, isClaimed(oldJobID))
+
+	// The churn jobs lose their claims, and a newer one shows up.
+	tdb.Exec(t, `
+UPDATE system.jobs SET claim_session_id = NULL, claim_instance_id = NULL WHERE id >= $1`,
+		churnJobID)
+	addChurnJob()
+
+	// The next loop claims oldest-first, so it reaches the old job despite
+	// the churn, and leaves the newest churn job for a later loop.
+	require.NoError(t, r.claimJobs(ctx, session))
+	require.True(t, isClaimed(oldJobID))
+	require.False(t, isClaimed(newestChurnJob()))
 }

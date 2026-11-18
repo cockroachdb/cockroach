@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -264,11 +265,18 @@ func TestRegistrySettingUpdate(t *testing.T) {
 					return sd.ApplicationName == test.matchAppName
 				}
 			} else {
+				// Claim loops alternate between newest-first and oldest-first.
+				matchStmts := []string{test.matchStmt}
+				if test.matchStmt == jobs.GetAdoptableQuery {
+					matchStmts = append(matchStmts, jobs.GetAdoptableOldestQuery)
+				}
 				// Replace multiple white spaces with a single space, remove the last ';', and
 				// trim leading and trailing spaces.
-				matchStmt := strings.TrimSpace(regexp.MustCompile(`(\s+|;+)`).ReplaceAllString(test.matchStmt, " "))
+				for i, m := range matchStmts {
+					matchStmts[i] = strings.TrimSpace(regexp.MustCompile(`(\s+|;+)`).ReplaceAllString(m, " "))
+				}
 				stmtMatcher = func(_ *sessiondata.SessionData, stmt string) bool {
-					return stmt == matchStmt
+					return slices.Contains(matchStmts, stmt)
 				}
 			}
 
