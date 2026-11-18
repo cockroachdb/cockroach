@@ -77,14 +77,11 @@ cockroachlabs/security-engineering:
 cockroachlabs/product-security:
   label: T-product-security
 cockroachlabs/disaster-recovery:
+  aliases:
+    cockroachlabs/cdc: other
+    cockroachlabs/cdc-prs: other
   triage_column_id: 3097123
   label: T-disaster-recovery
-cockroachlabs/cdc:
-  aliases:
-    cockroachlabs/cdc-prs: other
-  # CDC team uses GH projects v2, which doesn't have a REST API, so no triage column ID
-  # see .github/workflows/add-issues-to-project.yml
-  label: T-cdc
 cockroachlabs/server:
   aliases:
     cockroachlabs/cli-prs: other
