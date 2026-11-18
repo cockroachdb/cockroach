@@ -123,6 +123,14 @@ type Registry struct {
 	preventAdoptionFile     string
 	preventAdoptionLogEvery log.EveryN
 
+	// claimOldestFirst says whether the next claim loop claims the oldest
+	// unclaimed jobs rather than the newest; each loop flips it. Claiming only
+	// newest-first starves old jobs, such as the span config reconciler, when
+	// newer jobs keep losing their claims faster than the cluster adopts them.
+	// Alternating bounds how long the oldest unclaimed job can wait. It is read
+	// and written only by the claim loop goroutine.
+	claimOldestFirst bool
+
 	mu struct {
 		syncutil.Mutex
 
@@ -1142,7 +1150,9 @@ func (r *Registry) Start(ctx context.Context, stopper *stop.Stopper) error {
 			case <-r.drainJobs:
 				return
 			case shouldClaim := <-r.adoptionCh:
-				// Try to adopt the most recently created job.
+				// If asked to, claim unclaimed jobs, alternating between the newest
+				// and the oldest like the timer-driven loop (see claimOldestFirst).
+				// Then resume the jobs this registry has claimed.
 				if shouldClaim {
 					claimJobs(ctx)
 				}
