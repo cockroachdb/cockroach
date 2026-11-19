@@ -53,7 +53,6 @@ cockroachlabs/product-security:
 cockroachlabs/disaster-recovery:
   aliases:
     cockroachlabs/cdc: other
-    cockroachlabs/cdc-prs: other
   label: T-disaster-recovery
   filter_race_runs_to_race_issues: true
 cockroachlabs/server:
