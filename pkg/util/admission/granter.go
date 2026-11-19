@@ -1019,7 +1019,9 @@ type StoreMetrics struct {
 // uncertainty.
 //
 // DiskStats are not always populated. A ProvisionedBandwidth of 0 represents
-// that the stats should be ignored.
+// that the stats should be ignored. BytesRead and BytesWritten are both 0 when
+// the disk stats could not be read, for example before the disk monitor has
+// taken its first sample.
 type DiskStats struct {
 	// BytesRead is the cumulative bytes read.
 	BytesRead uint64
@@ -1027,6 +1029,11 @@ type DiskStats struct {
 	BytesWritten uint64
 	// ProvisionedBandwidth is the total provisioned bandwidth in bytes/s.
 	ProvisionedBandwidth int64
+}
+
+// available returns false if the disk stats could not be read.
+func (d DiskStats) available() bool {
+	return d.BytesRead != 0 || d.BytesWritten != 0
 }
 
 var (

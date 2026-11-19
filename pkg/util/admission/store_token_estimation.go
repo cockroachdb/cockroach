@@ -192,10 +192,15 @@ func makeStorePerWorkTokenEstimator() storePerWorkTokenEstimator {
 }
 
 // NB: first call to updateEstimates only initializes the cumulative values.
+//
+// intDiskWritesKnown is false when cumDiskWrite, or the cumDiskWrite passed to
+// the previous call, was unavailable. The write amp model is then not updated
+// for this interval.
 func (e *storePerWorkTokenEstimator) updateEstimates(
 	l0Metrics pebble.LevelMetrics,
 	cumLSMIngestedBytes uint64,
 	cumDiskWrite uint64,
+	intDiskWritesKnown bool,
 	admissionStats storeAdmissionStats,
 	unflushedMemTableTooLarge bool,
 ) {
@@ -248,13 +253,19 @@ func (e *storePerWorkTokenEstimator) updateEstimates(
 		intIngestedAccountedBytes, adjustedIntLSMIngestedBytes, intWorkCount)
 
 	// Write amplification model.
-	intDiskWrite := int64(cumDiskWrite - e.cumDiskWrites)
 	adjustedIntLSMWrites := adjustedIntL0WriteBytes + adjustedIntLSMIngestedBytes
-	adjustedIntDiskWrites := intDiskWrite - intIgnoredIngestedBytes - intL0IgnoredWriteBytes
-	if adjustedIntDiskWrites < 0 {
-		adjustedIntDiskWrites = 0
+	var adjustedIntDiskWrites int64
+	if intDiskWritesKnown {
+		intDiskWrite := int64(cumDiskWrite - e.cumDiskWrites)
+		adjustedIntDiskWrites = intDiskWrite - intIgnoredIngestedBytes - intL0IgnoredWriteBytes
+		if adjustedIntDiskWrites < 0 {
+			adjustedIntDiskWrites = 0
+		}
+		e.atDoneWriteAmpLinearModel.updateModelUsingIntervalStats(
+			adjustedIntLSMWrites, adjustedIntDiskWrites, intWorkCount)
+	} else {
+		e.atDoneWriteAmpLinearModel.intLinearModel = tokensLinearModel{}
 	}
-	e.atDoneWriteAmpLinearModel.updateModelUsingIntervalStats(adjustedIntLSMWrites, adjustedIntDiskWrites, intWorkCount)
 
 	intL0TotalBytes := adjustedIntL0WriteBytes + adjustedIntL0IngestedBytes
 	intAboveRaftWorkCount := int64(admissionStats.aboveRaftStats.workCount) -

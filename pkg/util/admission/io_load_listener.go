@@ -512,7 +512,8 @@ func (io *ioLoadListener) pebbleMetricsTick(ctx context.Context, metrics StoreMe
 		sas := io.kvRequester.getStoreAdmissionStats()
 		cumIngestBytes := cumLSMIngestedBytes(metrics.Metrics)
 		io.perWorkTokenEstimator.updateEstimates(
-			metrics.Levels[0], cumIngestBytes, metrics.DiskStats.BytesWritten, sas, false)
+			metrics.Levels[0], cumIngestBytes, metrics.DiskStats.BytesWritten,
+			false /* intDiskWritesKnown */, sas, false /* unflushedMemTableTooLarge */)
 		io.adjustTokensResult = adjustTokensResult{
 			ioLoadListenerState: ioLoadListenerState{
 				cumL0AddedBytes:              m.Levels[0].TablesFlushed.Bytes + m.Levels[0].BlobBytesFlushed + m.Levels[0].TablesIngested.Bytes,
@@ -661,15 +662,24 @@ func (io *ioLoadListener) allocateTokensTick(remainingTicks int64) {
 	io.byteTokensUsedByElasticWork += tokensUsedByElasticWork
 }
 
+// computeIntervalDiskLoadInfo returns the disk load over the adjustment
+// interval that starts with the cumulative prevCumBytesRead and
+// prevCumBytesWritten and ends with diskStats. ok is false, and the interval's
+// read and write bytes are 0, if the disk stats at either end are unavailable.
 func computeIntervalDiskLoadInfo(
 	prevCumBytesRead uint64, prevCumBytesWritten uint64, diskStats DiskStats, elasticBWUtil float64,
-) intervalDiskLoadInfo {
-	return intervalDiskLoadInfo{
-		intReadBytes:            int64(diskStats.BytesRead - prevCumBytesRead),
-		intWriteBytes:           int64(diskStats.BytesWritten - prevCumBytesWritten),
+) (_ intervalDiskLoadInfo, ok bool) {
+	info := intervalDiskLoadInfo{
 		intProvisionedDiskBytes: diskStats.ProvisionedBandwidth * adjustmentInterval,
 		elasticBandwidthMaxUtil: elasticBWUtil,
 	}
+	prev := DiskStats{BytesRead: prevCumBytesRead, BytesWritten: prevCumBytesWritten}
+	if !prev.available() || !diskStats.available() {
+		return info, false
+	}
+	info.intReadBytes = int64(diskStats.BytesRead - prevCumBytesRead)
+	info.intWriteBytes = int64(diskStats.BytesWritten - prevCumBytesWritten)
+	return info, true
 }
 
 // adjustTokens computes a new value of totalNumByteTokens (and resets
@@ -710,7 +720,7 @@ func (io *ioLoadListener) adjustTokens(ctx context.Context, metrics StoreMetrics
 
 	// Disk Bandwidth tokens.
 	elasticBWMaxUtil := ElasticBandwidthMaxUtil.Get(&io.settings.SV)
-	intDiskLoadInfo := computeIntervalDiskLoadInfo(
+	intDiskLoadInfo, intDiskLoadKnown := computeIntervalDiskLoadInfo(
 		cumDiskBW.bytesRead, cumDiskBW.bytesWritten, metrics.DiskStats, elasticBWMaxUtil)
 	diskTokensUsed, diskErrStats, remainingDiskWriteTokens := io.kvGranter.getDiskTokensUsedAndReset()
 	if metrics.DiskStats.ProvisionedBandwidth > 0 {
@@ -724,8 +734,8 @@ func (io *ioLoadListener) adjustTokens(ctx context.Context, metrics StoreMetrics
 	io.diskBandwidthLimiter.unlimitedTokensOverride = false
 	if metrics.DiskStats.ProvisionedBandwidth == 0 ||
 		!DiskBandwidthTokensForElasticEnabled.Get(&io.settings.SV) ||
-		// Disk stats are not available, so fail open.
-		(metrics.DiskStats.BytesWritten == 0 && metrics.DiskStats.BytesRead == 0) {
+		// The interval's disk load is not known, so fail open.
+		!intDiskLoadKnown {
 		io.diskWriteTokens = unlimitedTokens
 		io.diskBandwidthLimiter.unlimitedTokensOverride = true
 		// Currently, disk read tokens are only used to assess how many tokens were
@@ -747,7 +757,7 @@ func (io *ioLoadListener) adjustTokens(ctx context.Context, metrics StoreMetrics
 	io.diskBW.bytesWritten = metrics.DiskStats.BytesWritten
 
 	io.perWorkTokenEstimator.updateEstimates(
-		metrics.Levels[0], cumIngestedBytes, metrics.DiskStats.BytesWritten, sas,
+		metrics.Levels[0], cumIngestedBytes, metrics.DiskStats.BytesWritten, intDiskLoadKnown, sas,
 		io.aux.recentUnflushedMemTableTooLarge)
 	io.copyAuxEtcFromPerWorkEstimator()
 	requestEstimates := io.perWorkTokenEstimator.getStoreRequestEstimatesAtAdmission()
