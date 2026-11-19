@@ -54,7 +54,6 @@ cockroachlabs/product-security:
 cockroachlabs/disaster-recovery:
   aliases:
     cockroachlabs/cdc: other
-    cockroachlabs/cdc-prs: other
   label: T-disaster-recovery
 cockroachlabs/server:
   aliases:

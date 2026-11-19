@@ -62,8 +62,8 @@
 /pkg/sql/execinfrapb/        @cockroachlabs/sql-queries-prs
 /pkg/sql/execstats/          @cockroachlabs/sql-queries-prs
 /pkg/sql/execinfrapb/processors_bulk_io.proto     @cockroachlabs/disaster-recovery
-/pkg/sql/execinfrapb/processors_changefeeds.proto @cockroachlabs/cdc-prs
-/pkg/sql/execinfrapb/processors_export.proto      @cockroachlabs/cdc-prs
+/pkg/sql/execinfrapb/processors_changefeeds.proto @cockroachlabs/disaster-recovery
+/pkg/sql/execinfrapb/processors_export.proto      @cockroachlabs/disaster-recovery
 /pkg/sql/execinfrapb/processors_ttl.proto         @cockroachlabs/sql-queries-prs
 /pkg/sql/execinfrapb/processors_inspect.proto     @cockroachlabs/sql-queries-prs
 /pkg/sql/exec_factory_util.go          @cockroachlabs/sql-queries-prs
@@ -281,12 +281,12 @@
 
 
 /pkg/ccl/jobsccl/            @cockroachlabs/jobs-prs @cockroachlabs/disaster-recovery
-/pkg/ccl/changefeedccl/      @cockroachlabs/cdc-prs
-/pkg/sql/export/             @cockroachlabs/cdc-prs
+/pkg/ccl/changefeedccl/      @cockroachlabs/disaster-recovery
+/pkg/sql/export/             @cockroachlabs/disaster-recovery
 
 /pkg/crosscluster/*.*        @cockroachlabs/disaster-recovery
-/pkg/crosscluster/logical    @cockroachlabs/cdc-prs
-/pkg/crosscluster/ldrrandgen    @cockroachlabs/cdc-prs
+/pkg/crosscluster/logical    @cockroachlabs/disaster-recovery
+/pkg/crosscluster/ldrrandgen    @cockroachlabs/disaster-recovery
 /pkg/backup/                 @cockroachlabs/disaster-recovery
 /pkg//backup/*_job.go        @cockroachlabs/disaster-recovery @cockroachlabs/jobs-prs
 /pkg/sql/exec_util_backup.go @cockroachlabs/disaster-recovery
@@ -420,7 +420,7 @@
 /pkg/ccl/baseccl/encryption* @cockroachlabs/storage
 /pkg/ccl/buildccl/           @cockroachlabs/dev-inf
 #!/pkg/ccl/cliccl/           @cockroachlabs/unowned
-/pkg/ccl/cmdccl/stub-schema-registry/ @cockroachlabs/cdc-prs
+/pkg/ccl/cmdccl/stub-schema-registry/ @cockroachlabs/disaster-recovery
 /pkg/ccl/cmdccl/clusterrepl/ @cockroachlabs/disaster-recovery
 /pkg/ccl/gqpccl/             @cockroachlabs/sql-queries-prs
 /pkg/ccl/gssapiccl/          @cockroachlabs/product-security
@@ -654,8 +654,8 @@
 /pkg/util/stop/              @cockroachlabs/kv-prs
 /pkg/util/tracing            @cockroachlabs/obs-prs @cockroachlabs/obs-india-prs
 /pkg/workload/               @cockroachlabs/test-eng
-/pkg/workload/conflict/      @cockroachlabs/cdc-prs
-/pkg/workload/rand/          @cockroachlabs/cdc-prs
+/pkg/workload/conflict/      @cockroachlabs/disaster-recovery
+/pkg/workload/rand/          @cockroachlabs/disaster-recovery
 /pkg/obs/                    @cockroachlabs/obs-prs
 /pkg/ccl/auditloggingccl     @cockroachlabs/obs-prs
 
