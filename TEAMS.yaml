@@ -79,7 +79,6 @@ cockroachlabs/product-security:
 cockroachlabs/disaster-recovery:
   aliases:
     cockroachlabs/cdc: other
-    cockroachlabs/cdc-prs: other
   triage_column_id: 3097123
   label: T-disaster-recovery
 cockroachlabs/server:
