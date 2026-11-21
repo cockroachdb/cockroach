@@ -382,7 +382,11 @@ func ingestKvs(
 	} else {
 		table := getTableFromSpec(spec)
 		pkIndexID = table.Desc.PrimaryIndex.ID
-		minBufferSize, maxBufferSize := importBufferConfigSizes(flowCtx.Cfg.Settings, true /* isPKAdder */)
+		// The index adder and the PK adder are sized by separate settings. Index
+		// KVs arrive out of key order, so every flush of the index adder cuts
+		// one SST per range it overlaps; a larger buffer keeps those SSTs large
+		// enough to be ingested as files rather than applied as small writes.
+		minBufferSize, maxBufferSize := importBufferConfigSizes(flowCtx.Cfg.Settings, false /* isPKAdder */)
 
 		var adder kvserverbase.BulkAdder
 		adder, err = flowCtx.Cfg.BulkAdder(ctx, flowCtx.Cfg.DB.KV(), writeTS, kvserverbase.BulkAdderOptions{
@@ -402,6 +406,7 @@ func ingestKvs(
 		defer indexSink.Close(ctx)
 		progressTracker.registerSink(indexSink)
 
+		minBufferSize, maxBufferSize = importBufferConfigSizes(flowCtx.Cfg.Settings, true /* isPKAdder */)
 		adder, err = flowCtx.Cfg.BulkAdder(ctx, flowCtx.Cfg.DB.KV(), writeTS, kvserverbase.BulkAdderOptions{
 			Name:                     fmt.Sprintf("%s_rows", table.Desc.Name),
 			DisallowShadowingBelow:   writeTS,
