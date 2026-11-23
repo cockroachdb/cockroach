@@ -79,8 +79,14 @@ func TestRetryReasonRedaction(t *testing.T) {
 	s := srv.ApplicationLayer()
 
 	cmdFilters.AppendFilter(func(args kvserverbase.FilterArgs) *kvpb.Error {
+		// Only transactional requests may use up the injection. Some
+		// non-transactional requests also carry the secret in their keys and
+		// their errors cause no SQL retry: a range lookup scans meta2 from the
+		// row's key, and an earlier transaction's intents on the row are
+		// resolved asynchronously.
 		key := args.Req.Header().Key
-		if !bytes.Contains(key, []byte(secret)) || !injectRetry.CompareAndSwap(true, false) {
+		if args.Hdr.Txn == nil || !bytes.Contains(key, []byte(secret)) ||
+			!injectRetry.CompareAndSwap(true, false) {
 			return nil
 		}
 		// RETRY_REASON_UNKNOWN can't be resolved by a KV-level refresh, so the
