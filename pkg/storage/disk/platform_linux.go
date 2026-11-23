@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/util/log"
+	"github.com/cockroachdb/cockroach/pkg/util/syncutil"
 	"github.com/cockroachdb/cockroach/pkg/util/sysutil"
 	"github.com/cockroachdb/errors"
 	"github.com/cockroachdb/pebble/vfs"
@@ -30,9 +31,23 @@ import (
 
 // A linuxStatsCollector collects disk stats from /proc/diskstats. It keeps
 // /proc/diskstats open, issuing `ReadAt` calls to re-read stats.
+//
+// collect and collectInstantaneous are called from different goroutines, so
+// mu serializes their reads. /proc/diskstats is a seq_file, which keeps its
+// read state in the open file: a read by one goroutine in the middle of
+// another's ReadAt can make that ReadAt return a fragment that fails to parse.
 type linuxStatsCollector struct {
+	mu syncutil.Mutex
 	vfs.File
+	// buf is used only by collect.
 	buf []byte
+}
+
+// read reads /proc/diskstats into buf, growing buf if the file does not fit.
+func (s *linuxStatsCollector) read(buf []byte) (int, []byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return readProcDiskstats(s.File, buf)
 }
 
 // collect collects disk stats for the identified devices.
@@ -40,7 +55,7 @@ func (s *linuxStatsCollector) collect(
 	disks []*monitoredDisk, now time.Time,
 ) (countCollected int, err error) {
 	var n int
-	n, s.buf, err = readProcDiskstats(s.File, s.buf)
+	n, s.buf, err = s.read(s.buf)
 	if err != nil {
 		return 0, err
 	}
@@ -69,7 +84,7 @@ func (s *linuxStatsCollector) collectInstantaneous(
 	buf = ensureMinSizeBuffer(buf)
 
 	var n int
-	n, buf, err = readProcDiskstats(s.File, buf)
+	n, buf, err = s.read(buf)
 	if err != nil {
 		return 0, buf, err
 	}
@@ -97,14 +112,12 @@ func readProcDiskstats(file vfs.File, buf []byte) (int, []byte, error) {
 		}
 		// err == nil
 		//
-		// NB: ReadAt is required to return a non-nil error when it returns n <
-		// len(buf). A nil error indicates a full len(buf) bytes were read,
-		// and the diskstats file does not fit in our current buffer.
-		//
-		// We want to grow the buffer to be large enough to fit the entirety of
-		// the file. This is required for consistency. We're only guaranteed a
-		// consistent read if we read the entirety of the diskstats file in a
-		// single read. Reallocate (doubling) the buffer and continue.
+		// NB: ReadAt returns a nil error only when it filled buf, so the file
+		// may not fit. Double the buffer and read the file again from offset 0.
+		// A single ReadAt may still make several preads, because the kernel
+		// returns at most about a page of /proc/diskstats per pread. Callers
+		// serialize their reads of file, so those preads continue the same
+		// rendering, and each line in the result is whole.
 		buf = make([]byte, len(buf)*2)
 	}
 	if n == 0 {
