@@ -114,7 +114,7 @@ func registerNodeKill(r registry.Registry) {
 	} {
 		r.AddOperation(registry.OperationSpec{
 			Name:               spec.name,
-			Owner:              registry.OwnerServer,
+			Owner:              registry.OwnerWorkloadManagement,
 			Timeout:            spec.timeout,
 			CompatibleClouds:   registry.AllClouds,
 			CanRunConcurrently: registry.OperationCannotRunConcurrently,

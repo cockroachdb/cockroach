@@ -10436,7 +10436,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: sqlliveness.is_alive.cache_misses
       exported_name: sqlliveness_is_alive_cache_misses
       description: Number of calls to IsAlive that do not return from the cache
@@ -10445,7 +10445,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: sqlliveness.sessions_deleted
       exported_name: sqlliveness_sessions_deleted
       description: Number of expired sessions which have been deleted
@@ -10454,7 +10454,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: sqlliveness.sessions_deletion_runs
       exported_name: sqlliveness_sessions_deletion_runs
       description: Number of calls to delete sessions which have been performed
@@ -10463,7 +10463,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: sqlliveness.write_failures
       exported_name: sqlliveness_write_failures
       description: Number of update or insert calls which have failed
@@ -10472,7 +10472,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: sqlliveness.write_successes
       exported_name: sqlliveness_write_successes
       description: Number of update or insert calls successfully performed
@@ -10481,7 +10481,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.cost_client.blocked_requests
       exported_name: tenant_cost_client_blocked_requests
       description: Number of requests currently blocked by the rate limiter
@@ -10490,7 +10490,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.cross_region_network_ru
       exported_name: tenant_sql_usage_cross_region_network_ru
       description: Total number of RUs charged for cross-region network traffic
@@ -10499,7 +10499,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.estimated_cpu_seconds
       exported_name: tenant_sql_usage_estimated_cpu_seconds
       description: Estimated amount of CPU consumed by a virtual cluster
@@ -10508,7 +10508,7 @@ layers:
       unit: SECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.estimated_kv_cpu_seconds
       exported_name: tenant_sql_usage_estimated_kv_cpu_seconds
       description: Estimated amount of CPU consumed by a virtual cluster, in the KV layer
@@ -10517,7 +10517,7 @@ layers:
       unit: SECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.estimated_replication_bytes
       exported_name: tenant_sql_usage_estimated_replication_bytes
       description: Total number of estimated bytes for KV replication traffic
@@ -10526,7 +10526,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.external_io_egress_bytes
       exported_name: tenant_sql_usage_external_io_egress_bytes
       description: Total number of bytes written to external services such as cloud storage providers
@@ -10535,7 +10535,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.external_io_ingress_bytes
       exported_name: tenant_sql_usage_external_io_ingress_bytes
       description: Total number of bytes read from external services such as cloud storage providers
@@ -10544,7 +10544,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.kv_request_units
       exported_name: tenant_sql_usage_kv_request_units
       description: RU consumption attributable to KV
@@ -10553,7 +10553,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.pgwire_egress_bytes
       exported_name: tenant_sql_usage_pgwire_egress_bytes
       description: Total number of bytes transferred from a SQL pod to the client
@@ -10562,7 +10562,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.provisioned_vcpus
       exported_name: tenant_sql_usage_provisioned_vcpus
       description: Number of vcpus available to the virtual cluster
@@ -10571,7 +10571,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NONE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.read_batches
       exported_name: tenant_sql_usage_read_batches
       description: Total number of KV read batches
@@ -10580,7 +10580,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.read_bytes
       exported_name: tenant_sql_usage_read_bytes
       description: Total number of bytes read from KV
@@ -10589,7 +10589,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.read_requests
       exported_name: tenant_sql_usage_read_requests
       description: Total number of KV read requests
@@ -10598,7 +10598,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.request_units
       exported_name: tenant_sql_usage_request_units
       description: RU consumption
@@ -10607,7 +10607,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.sql_pods_cpu_seconds
       exported_name: tenant_sql_usage_sql_pods_cpu_seconds
       description: Total amount of CPU used by SQL pods
@@ -10616,7 +10616,7 @@ layers:
       unit: SECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.write_batches
       exported_name: tenant_sql_usage_write_batches
       description: Total number of KV write batches
@@ -10625,7 +10625,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.write_bytes
       exported_name: tenant_sql_usage_write_bytes
       description: Total number of bytes written to KV
@@ -10634,7 +10634,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.sql_usage.write_requests
       exported_name: tenant_sql_usage_write_requests
       description: Total number of KV write requests
@@ -10643,7 +10643,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: txn.aborts
       exported_name: txn_aborts
       description: Number of aborted KV transactions
@@ -22970,7 +22970,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.external_io_egress_bytes
       exported_name: tenant_consumption_external_io_egress_bytes
       description: Total number of bytes written to external services such as cloud storage providers
@@ -22979,7 +22979,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.external_io_ingress_bytes
       exported_name: tenant_consumption_external_io_ingress_bytes
       description: Total number of bytes read from external services such as cloud storage providers
@@ -22988,7 +22988,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.kv_request_units
       exported_name: tenant_consumption_kv_request_units
       description: RU consumption attributable to KV
@@ -22997,7 +22997,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.pgwire_egress_bytes
       exported_name: tenant_consumption_pgwire_egress_bytes
       description: Total number of bytes transferred from a SQL pod to the client
@@ -23006,7 +23006,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.read_batches
       exported_name: tenant_consumption_read_batches
       description: Total number of KV read batches
@@ -23015,7 +23015,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.read_bytes
       exported_name: tenant_consumption_read_bytes
       description: Total number of bytes read from KV
@@ -23024,7 +23024,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.read_requests
       exported_name: tenant_consumption_read_requests
       description: Total number of KV read requests
@@ -23033,7 +23033,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.request_units
       exported_name: tenant_consumption_request_units
       description: Total RU consumption
@@ -23042,7 +23042,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.sql_pods_cpu_seconds
       exported_name: tenant_consumption_sql_pods_cpu_seconds
       description: Total amount of CPU used by SQL pods
@@ -23051,7 +23051,7 @@ layers:
       unit: SECONDS
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.write_batches
       exported_name: tenant_consumption_write_batches
       description: Total number of KV write batches
@@ -23060,7 +23060,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.write_bytes
       exported_name: tenant_consumption_write_bytes
       description: Total number of bytes written to KV
@@ -23069,7 +23069,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: tenant.consumption.write_requests
       exported_name: tenant_consumption_write_requests
       description: Total number of KV write requests
@@ -23078,7 +23078,7 @@ layers:
       unit: COUNT
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
-      owner: cockroachlabs/server
+      owner: cockroachlabs/workload-management
     - name: timeseries.write.bytes
       exported_name: timeseries_write_bytes
       description: Total size in bytes of metric samples written to disk

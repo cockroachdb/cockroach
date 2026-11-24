@@ -1100,12 +1100,12 @@ owners:
   sql_update_started_count: cockroachlabs/sql-queries
   sql_vecindex_pending_splits_merges: cockroachlabs/sql-queries
   sql_vecindex_successful_splits: cockroachlabs/sql-queries
-  sqlliveness_is_alive_cache_hits: cockroachlabs/server
-  sqlliveness_is_alive_cache_misses: cockroachlabs/server
-  sqlliveness_sessions_deleted: cockroachlabs/server
-  sqlliveness_sessions_deletion_runs: cockroachlabs/server
-  sqlliveness_write_failures: cockroachlabs/server
-  sqlliveness_write_successes: cockroachlabs/server
+  sqlliveness_is_alive_cache_hits: cockroachlabs/workload-management
+  sqlliveness_is_alive_cache_misses: cockroachlabs/workload-management
+  sqlliveness_sessions_deleted: cockroachlabs/workload-management
+  sqlliveness_sessions_deletion_runs: cockroachlabs/workload-management
+  sqlliveness_write_failures: cockroachlabs/workload-management
+  sqlliveness_write_successes: cockroachlabs/workload-management
   stmt_svc_latency: cockroachlabs/obs-prs
   storage.category-%s.bytes-written: cockroachlabs/kv
   storage.iterator.category-%s.block-load.bytes: cockroachlabs/kv
@@ -1298,37 +1298,37 @@ owners:
   sys_uptime: cockroachlabs/obs-prs
   sysbytes: cockroachlabs/kv
   syscount: cockroachlabs/kv
-  tenant_consumption_cross_region_network_ru: cockroachlabs/server
-  tenant_consumption_external_io_egress_bytes: cockroachlabs/server
-  tenant_consumption_external_io_ingress_bytes: cockroachlabs/server
-  tenant_consumption_kv_request_units: cockroachlabs/server
-  tenant_consumption_pgwire_egress_bytes: cockroachlabs/server
-  tenant_consumption_read_batches: cockroachlabs/server
-  tenant_consumption_read_bytes: cockroachlabs/server
-  tenant_consumption_read_requests: cockroachlabs/server
-  tenant_consumption_request_units: cockroachlabs/server
-  tenant_consumption_sql_pods_cpu_seconds: cockroachlabs/server
-  tenant_consumption_write_batches: cockroachlabs/server
-  tenant_consumption_write_bytes: cockroachlabs/server
-  tenant_consumption_write_requests: cockroachlabs/server
-  tenant_cost_client_blocked_requests: cockroachlabs/server
-  tenant_sql_usage_cross_region_network_ru: cockroachlabs/server
-  tenant_sql_usage_estimated_cpu_seconds: cockroachlabs/server
-  tenant_sql_usage_estimated_kv_cpu_seconds: cockroachlabs/server
-  tenant_sql_usage_estimated_replication_bytes: cockroachlabs/server
-  tenant_sql_usage_external_io_egress_bytes: cockroachlabs/server
-  tenant_sql_usage_external_io_ingress_bytes: cockroachlabs/server
-  tenant_sql_usage_kv_request_units: cockroachlabs/server
-  tenant_sql_usage_pgwire_egress_bytes: cockroachlabs/server
-  tenant_sql_usage_provisioned_vcpus: cockroachlabs/server
-  tenant_sql_usage_read_batches: cockroachlabs/server
-  tenant_sql_usage_read_bytes: cockroachlabs/server
-  tenant_sql_usage_read_requests: cockroachlabs/server
-  tenant_sql_usage_request_units: cockroachlabs/server
-  tenant_sql_usage_sql_pods_cpu_seconds: cockroachlabs/server
-  tenant_sql_usage_write_batches: cockroachlabs/server
-  tenant_sql_usage_write_bytes: cockroachlabs/server
-  tenant_sql_usage_write_requests: cockroachlabs/server
+  tenant_consumption_cross_region_network_ru: cockroachlabs/workload-management
+  tenant_consumption_external_io_egress_bytes: cockroachlabs/workload-management
+  tenant_consumption_external_io_ingress_bytes: cockroachlabs/workload-management
+  tenant_consumption_kv_request_units: cockroachlabs/workload-management
+  tenant_consumption_pgwire_egress_bytes: cockroachlabs/workload-management
+  tenant_consumption_read_batches: cockroachlabs/workload-management
+  tenant_consumption_read_bytes: cockroachlabs/workload-management
+  tenant_consumption_read_requests: cockroachlabs/workload-management
+  tenant_consumption_request_units: cockroachlabs/workload-management
+  tenant_consumption_sql_pods_cpu_seconds: cockroachlabs/workload-management
+  tenant_consumption_write_batches: cockroachlabs/workload-management
+  tenant_consumption_write_bytes: cockroachlabs/workload-management
+  tenant_consumption_write_requests: cockroachlabs/workload-management
+  tenant_cost_client_blocked_requests: cockroachlabs/workload-management
+  tenant_sql_usage_cross_region_network_ru: cockroachlabs/workload-management
+  tenant_sql_usage_estimated_cpu_seconds: cockroachlabs/workload-management
+  tenant_sql_usage_estimated_kv_cpu_seconds: cockroachlabs/workload-management
+  tenant_sql_usage_estimated_replication_bytes: cockroachlabs/workload-management
+  tenant_sql_usage_external_io_egress_bytes: cockroachlabs/workload-management
+  tenant_sql_usage_external_io_ingress_bytes: cockroachlabs/workload-management
+  tenant_sql_usage_kv_request_units: cockroachlabs/workload-management
+  tenant_sql_usage_pgwire_egress_bytes: cockroachlabs/workload-management
+  tenant_sql_usage_provisioned_vcpus: cockroachlabs/workload-management
+  tenant_sql_usage_read_batches: cockroachlabs/workload-management
+  tenant_sql_usage_read_bytes: cockroachlabs/workload-management
+  tenant_sql_usage_read_requests: cockroachlabs/workload-management
+  tenant_sql_usage_request_units: cockroachlabs/workload-management
+  tenant_sql_usage_sql_pods_cpu_seconds: cockroachlabs/workload-management
+  tenant_sql_usage_write_batches: cockroachlabs/workload-management
+  tenant_sql_usage_write_bytes: cockroachlabs/workload-management
+  tenant_sql_usage_write_requests: cockroachlabs/workload-management
   timeseries_write_bytes: cockroachlabs/kv
   timeseries_write_errors: cockroachlabs/kv
   timeseries_write_samples: cockroachlabs/kv
