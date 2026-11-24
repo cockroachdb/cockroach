@@ -98,8 +98,8 @@
 /pkg/sql/crdb_internal.go    @cockroachlabs/sql-foundations
 /pkg/sql/pg_catalog.go       @cockroachlabs/sql-foundations
 /pkg/sql/partitioning/       @cockroachlabs/sql-queries-prs
-/pkg/sql/pgwire/             @cockroachlabs/sql-foundations @cockroachlabs/server-prs @cockroachlabs/product-security
-/pkg/sql/pgwire/auth.go      @cockroachlabs/sql-foundations @cockroachlabs/server-prs @cockroachlabs/security-engineering
+/pkg/sql/pgwire/             @cockroachlabs/sql-foundations @cockroachlabs/workload-management-prs @cockroachlabs/product-security
+/pkg/sql/pgwire/auth.go      @cockroachlabs/sql-foundations @cockroachlabs/workload-management-prs @cockroachlabs/security-engineering
 /pkg/sql/sem/builtins/       @cockroachlabs/sql-foundations
 /pkg/sql/sem/plpgsqltree/    @cockroachlabs/sql-foundations
 /pkg/sql/vtable/             @cockroachlabs/sql-foundations
@@ -164,8 +164,8 @@
 /pkg/cli/debug_merge_logs*.go @cockroachlabs/obs-prs    @cockroachlabs/cli-prs @cockroachlabs/obs-india-prs
 /pkg/cli/declarative_*       @cockroachlabs/sql-foundations
 /pkg/cli/decode*.go          @cockroachlabs/kv-prs         @cockroachlabs/cli-prs
-/pkg/cli/demo*.go            @cockroachlabs/sql-foundations   @cockroachlabs/server-prs @cockroachlabs/cli-prs
-/pkg/cli/democluster/        @cockroachlabs/sql-foundations   @cockroachlabs/server-prs @cockroachlabs/cli-prs
+/pkg/cli/demo*.go            @cockroachlabs/sql-foundations   @cockroachlabs/workload-management-prs @cockroachlabs/cli-prs
+/pkg/cli/democluster/        @cockroachlabs/sql-foundations   @cockroachlabs/workload-management-prs @cockroachlabs/cli-prs
 /pkg/cli/doctor*.go          @cockroachlabs/sql-foundations     @cockroachlabs/cli-prs
 /pkg/cli/flags*.go           @cockroachlabs/cli-prs
 /pkg/cli/import*.go          @cockroachlabs/sql-foundations   @cockroachlabs/cli-prs
@@ -173,13 +173,13 @@
 /pkg/cli/init.go             @cockroachlabs/kv-prs         @cockroachlabs/cli-prs
 /pkg/cli/log*.go             @cockroachlabs/obs-prs    @cockroachlabs/cli-prs @cockroachlabs/obs-india-prs
 /pkg/cli/mt_cert*            @cockroachlabs/security-engineering @cockroachlabs/product-security
-/pkg/cli/mt_proxy.go         @cockroachlabs/sqlproxy-prs   @cockroachlabs/server-prs
-/pkg/cli/mt_start_sql.go     @cockroachlabs/sqlproxy-prs   @cockroachlabs/server-prs
-/pkg/cli/mt_test_directory.go @cockroachlabs/sqlproxy-prs  @cockroachlabs/server-prs
+/pkg/cli/mt_proxy.go         @cockroachlabs/sqlproxy-prs   @cockroachlabs/workload-management-prs
+/pkg/cli/mt_start_sql.go     @cockroachlabs/sqlproxy-prs   @cockroachlabs/workload-management-prs
+/pkg/cli/mt_test_directory.go @cockroachlabs/sqlproxy-prs  @cockroachlabs/workload-management-prs
 /pkg/cli/nodelocal*.go       @cockroachlabs/disaster-recovery
 /pkg/cli/rpc*.go             @cockroachlabs/kv-prs         @cockroachlabs/cli-prs
 /pkg/cli/sql*.go             @cockroachlabs/sql-foundations   @cockroachlabs/cli-prs
-/pkg/cli/start*.go           @cockroachlabs/server-prs     @cockroachlabs/cli-prs
+/pkg/cli/start*.go           @cockroachlabs/workload-management-prs     @cockroachlabs/cli-prs
 /pkg/cli/statement*.go       @cockroachlabs/obs-prs @cockroachlabs/cli-prs
 /pkg/cli/syncbench/          @cockroachlabs/storage @cockroachlabs/kv-prs
 /pkg/cli/swappable_fs*       @cockroachlabs/storage
@@ -195,71 +195,71 @@
 # respective teams.
 #
 #!/pkg/server/                           @cockroachlabs/unowned
-/pkg/server/admin*.go                    @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/api_v2*.go                   @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/api_v2_auth*.go              @cockroachlabs/obs-prs @cockroachlabs/server-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
+/pkg/server/admin*.go                    @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/api_v2*.go                   @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/api_v2_auth*.go              @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
 /pkg/server/application_api/             @cockroachlabs/obs-prs
-/pkg/server/authentication*.go           @cockroachlabs/security-engineering @cockroachlabs/server-prs @cockroachlabs/product-security
+/pkg/server/authentication*.go           @cockroachlabs/security-engineering @cockroachlabs/workload-management-prs @cockroachlabs/product-security
 /pkg/server/clock_monotonicity.go        @cockroachlabs/kv-prs
 /pkg/server/combined_statement_stats*.go @cockroachlabs/obs-prs
 /pkg/server/critical_nodes*.go           @cockroachlabs/obs-prs
-/pkg/server/debug/                       @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/decommission*.go             @cockroachlabs/kv-prs      @cockroachlabs/server-prs
-/pkg/server/drain*.go                    @cockroachlabs/kv-prs      @cockroachlabs/server-prs
-/pkg/server/dumpstore/                   @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/external_storage*.go         @cockroachlabs/disaster-recovery @cockroachlabs/server-prs
-/pkg/server/fanout*.go                   @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/pkg/server/debug/                       @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/decommission*.go             @cockroachlabs/kv-prs      @cockroachlabs/workload-management-prs
+/pkg/server/drain*.go                    @cockroachlabs/kv-prs      @cockroachlabs/workload-management-prs
+/pkg/server/dumpstore/                   @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/external_storage*.go         @cockroachlabs/disaster-recovery @cockroachlabs/workload-management-prs
+/pkg/server/fanout*.go                   @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 /pkg/server/diagnostics/                 @cockroachlabs/obs-prs
-/pkg/server/dumpstore/                   @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/goroutinedumper/             @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/heapprofiler/                @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/import_ts*.go                @cockroachlabs/obs-prs @cockroachlabs/server-prs  @cockroachlabs/kv-prs
+/pkg/server/dumpstore/                   @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/goroutinedumper/             @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/heapprofiler/                @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/import_ts*.go                @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs  @cockroachlabs/kv-prs
 /pkg/server/index_usage*.go              @cockroachlabs/obs-prs
-/pkg/server/init*.go                     @cockroachlabs/kv-prs      @cockroachlabs/server-prs
-/pkg/server/intent_*.go                  @cockroachlabs/kv-prs      @cockroachlabs/server-prs
+/pkg/server/init*.go                     @cockroachlabs/kv-prs      @cockroachlabs/workload-management-prs
+/pkg/server/intent_*.go                  @cockroachlabs/kv-prs      @cockroachlabs/workload-management-prs
 /pkg/server/key_vis*                     @cockroachlabs/obs-prs
 /pkg/server/license/                     @cockroachlabs/sql-foundations
-/pkg/server/load_endpoint*               @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/pkg/server/load_endpoint*               @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 /pkg/server/loss_of_quorum*.go           @cockroachlabs/kv-prs
 /pkg/server/migration*                   @cockroachlabs/sql-foundations
 /pkg/server/multi_store*                 @cockroachlabs/kv-prs      @cockroachlabs/storage
-/pkg/server/node*                        @cockroachlabs/kv-prs      @cockroachlabs/server-prs
-/pkg/server/node_http*.go                @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/node_tenant*go               @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/pkg/server/node*                        @cockroachlabs/kv-prs      @cockroachlabs/workload-management-prs
+/pkg/server/node_http*.go                @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/node_tenant*go               @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 /pkg/server/pgurl/                       @cockroachlabs/sql-foundations @cockroachlabs/cli-prs
-/pkg/server/pagination*                  @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/pkg/server/pagination*                  @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 /pkg/server/problem_ranges*.go           @cockroachlabs/obs-prs
 /pkg/server/profiler/                    @cockroachlabs/obs-prs @cockroachlabs/kv-prs
-/pkg/server/purge_auth_*                 @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/server_controller_*.go       @cockroachlabs/server-prs
-/pkg/server/server_controller_http.go    @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/server_controller_sql.go     @cockroachlabs/sql-foundations @cockroachlabs/server-prs
-/pkg/server/server_drpc_test.go          @cockroachlabs/server-prs
-/pkg/server/server_http*.go              @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/pkg/server/purge_auth_*                 @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/server_controller_*.go       @cockroachlabs/workload-management-prs
+/pkg/server/server_controller_http.go    @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/server_controller_sql.go     @cockroachlabs/sql-foundations @cockroachlabs/workload-management-prs
+/pkg/server/server_drpc_test.go          @cockroachlabs/workload-management-prs
+/pkg/server/server_http*.go              @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 /pkg/server/server_import_ts*.go         @cockroachlabs/obs-prs @cockroachlabs/kv-prs
 /pkg/server/server_obs*                  @cockroachlabs/obs-prs
 /pkg/server/server_systemlog*            @cockroachlabs/obs-prs
-/pkg/server/serverpb/                    @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/serverpb/authentication*     @cockroachlabs/obs-prs @cockroachlabs/security-engineering @cockroachlabs/server-prs @cockroachlabs/product-security
+/pkg/server/serverpb/                    @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/serverpb/authentication*     @cockroachlabs/obs-prs @cockroachlabs/security-engineering @cockroachlabs/workload-management-prs @cockroachlabs/product-security
 /pkg/server/serverpb/index_reco*         @cockroachlabs/obs-prs
-/pkg/server/serverrules/                 @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/settings_cache*.go           @cockroachlabs/server-prs
-/pkg/server/settingswatcher/             @cockroachlabs/server-prs
+/pkg/server/serverrules/                 @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/settings_cache*.go           @cockroachlabs/workload-management-prs
+/pkg/server/settingswatcher/             @cockroachlabs/workload-management-prs
 /pkg/server/span_stats*.go               @cockroachlabs/obs-prs
 /pkg/server/sql_stats*.go                @cockroachlabs/obs-prs
 /pkg/server/statement*.go                @cockroachlabs/obs-prs
-/pkg/server/status*go                    @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/status*go                    @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/status/                      @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/pkg/server/status*go                    @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/status*go                    @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/status/                      @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 /pkg/server/sticky_vfs*                  @cockroachlabs/storage
 /pkg/server/structlogging/               @cockroachlabs/obs-prs
 /pkg/server/systemconfigwatcher/         @cockroachlabs/kv-prs
-/pkg/server/telemetry/                   @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/tenant*.go                   @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/tenantsettingswatcher/       @cockroachlabs/server-prs
-/pkg/server/testserver*.go               @cockroachlabs/test-eng    @cockroachlabs/server-prs
-/pkg/server/tracedumper/                 @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/server/user*.go                     @cockroachlabs/obs-prs @cockroachlabs/server-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
+/pkg/server/telemetry/                   @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/tenant*.go                   @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/tenantsettingswatcher/       @cockroachlabs/workload-management-prs
+/pkg/server/testserver*.go               @cockroachlabs/test-eng    @cockroachlabs/workload-management-prs
+/pkg/server/tracedumper/                 @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/server/user*.go                     @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
 /pkg/server/version_cluster*.go          @cockroachlabs/dev-inf
 
 
@@ -382,17 +382,17 @@
 
 /pkg/ui/                     @cockroachlabs/obs-prs
 
-/docs/generated/http/        @cockroachlabs/obs-prs @cockroachlabs/server-prs
-/pkg/cmd/docgen/http.go      @cockroachlabs/obs-prs @cockroachlabs/server-prs
+/docs/generated/http/        @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
+/pkg/cmd/docgen/http.go      @cockroachlabs/obs-prs @cockroachlabs/workload-management-prs
 
-/pkg/ccl/sqlproxyccl/        @cockroachlabs/sqlproxy-prs @cockroachlabs/server-prs
+/pkg/ccl/sqlproxyccl/        @cockroachlabs/sqlproxy-prs @cockroachlabs/workload-management-prs
 
 /pkg/gen/                    @cockroachlabs/dev-inf
 #!/pkg/gen/*.bzl               @cockroachlabs/dev-inf-noreview
 /pkg/gen/gen.bzl             @cockroachlabs/dev-inf
 
 /pkg/acceptance/             @cockroachlabs/sql-foundations
-/pkg/base/                   @cockroachlabs/kv-prs @cockroachlabs/server-prs
+/pkg/base/                   @cockroachlabs/kv-prs @cockroachlabs/workload-management-prs
 #!/pkg/bench/                  @cockroachlabs/sql-queries-noreview
 /pkg/bench/rttanalysis       @cockroachlabs/sql-foundations
 /pkg/blobs/                  @cockroachlabs/disaster-recovery
@@ -407,13 +407,13 @@
 /pkg/ccl/gssapiccl/          @cockroachlabs/product-security
 /pkg/ccl/jwtauthccl/         @cockroachlabs/cloud-identity @cockroachlabs/product-security
 #!/pkg/ccl/kvccl/              @cockroachlabs/kv-noreview
-/pkg/ccl/kvccl/kvtenantccl/  @cockroachlabs/server-prs
+/pkg/ccl/kvccl/kvtenantccl/  @cockroachlabs/workload-management-prs
 /pkg/ccl/ldapccl/            @cockroachlabs/security-engineering @cockroachlabs/product-security
 #!/pkg/ccl/upgradeccl/       @cockroachlabs/release-eng-prs @cockroachlabs/upgrade-prs
 #!/pkg/ccl/logictestccl/       @cockroachlabs/sql-queries-noreview
 #!/pkg/ccl/sqlitelogictestccl/ @cockroachlabs/sql-queries-noreview
 /pkg/ccl/multiregionccl/     @cockroachlabs/sql-queries-prs
-/pkg/ccl/multitenantccl/     @cockroachlabs/server-prs
+/pkg/ccl/multitenantccl/     @cockroachlabs/workload-management-prs
 /pkg/ccl/multitenant/tenantcostclient/ @cockroachlabs/sql-queries-prs
 /pkg/ccl/multitenant/tenantcostserver/ @cockroachlabs/sql-queries-prs
 /pkg/ccl/oidcccl/            @cockroachlabs/product-security
@@ -423,9 +423,9 @@
 /pkg/ccl/securityccl/        @cockroachlabs/security-engineering @cockroachlabs/product-security
 #!/pkg/ccl/serverccl/        @cockroachlabs/unowned
 /pkg/ccl/serverccl/diagnosticsccl/ @cockroachlabs/obs-prs
-/pkg/ccl/serverccl/server_sql* @cockroachlabs/server-prs
-/pkg/ccl/serverccl/server_controller* @cockroachlabs/server-prs
-/pkg/ccl/serverccl/tenant_*  @cockroachlabs/server-prs
+/pkg/ccl/serverccl/server_sql* @cockroachlabs/workload-management-prs
+/pkg/ccl/serverccl/server_controller* @cockroachlabs/workload-management-prs
+/pkg/ccl/serverccl/tenant_*  @cockroachlabs/workload-management-prs
 /pkg/ccl/serverccl/statusccl/ @cockroachlabs/obs-prs
 /pkg/ccl/serverccl/admin_*   @cockroachlabs/obs-prs
 /pkg/ccl/serverccl/api_*     @cockroachlabs/obs-prs
@@ -548,7 +548,7 @@
 #!/pkg/cmd/zerosum/            @cockroachlabs/kv-noreview
 /pkg/col/                    @cockroachlabs/sql-queries-prs
 /pkg/compose/                @cockroachlabs/sql-foundations
-/pkg/config/                 @cockroachlabs/kv-prs @cockroachlabs/server-prs
+/pkg/config/                 @cockroachlabs/kv-prs @cockroachlabs/workload-management-prs
 # TODO(nickvigilante): add the cockroach repo to the docs-infra-prs team so that
 # Github stops complaining. Then remove the #! prefix here and on the other lines
 # that mention this team.
@@ -569,7 +569,7 @@
 #!/pkg/keys/constants.go       @cockroachlabs/kv-prs-noreview
 /pkg/upgrade/                @cockroachlabs/release-eng-prs @cockroachlabs/upgrade-prs
 /pkg/keyvisualizer/          @cockroachlabs/obs-prs
-/pkg/multitenant/            @cockroachlabs/server-prs
+/pkg/multitenant/            @cockroachlabs/workload-management-prs
 /pkg/release/                @cockroachlabs/dev-inf
 /pkg/roachpb/.gitattributes  @cockroachlabs/dev-inf
 #!/pkg/roachpb/BUILD.bazel     @cockroachlabs/kv-prs-noreview
@@ -588,9 +588,9 @@
 /pkg/roachprod/              @cockroachlabs/test-eng
 /pkg/rpc/                    @cockroachlabs/kv-prs
 /pkg/rpc/auth.go             @cockroachlabs/kv-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
-/pkg/rpc/auth_tenant.go      @cockroachlabs/server-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
+/pkg/rpc/auth_tenant.go      @cockroachlabs/workload-management-prs @cockroachlabs/security-engineering @cockroachlabs/product-security
 /pkg/scheduledjobs/          @cockroachlabs/jobs-prs @cockroachlabs/disaster-recovery
-/pkg/security/               @cockroachlabs/security-engineering @cockroachlabs/server-prs @cockroachlabs/product-security
+/pkg/security/               @cockroachlabs/security-engineering @cockroachlabs/workload-management-prs @cockroachlabs/product-security
 /pkg/security/clientsecopts/ @cockroachlabs/sql-foundations @cockroachlabs/security-engineering @cockroachlabs/product-security
 #!/pkg/settings/             @cockroachlabs/unowned
 /pkg/spanconfig/                         @cockroachlabs/kv-prs @cockroachlabs/sql-foundations

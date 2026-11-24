@@ -81,10 +81,10 @@ cockroachlabs/disaster-recovery:
     cockroachlabs/cdc: other
   triage_column_id: 3097123
   label: T-disaster-recovery
-cockroachlabs/server:
+cockroachlabs/workload-management:
   aliases:
     cockroachlabs/cli-prs: other
-    cockroachlabs/server-prs: other
+    cockroachlabs/workload-management-prs: other
   label: T-db-server
   triage_column_id: 2521812
 cockroachlabs/obs-prs:
