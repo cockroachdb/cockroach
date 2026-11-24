@@ -56,7 +56,7 @@ func runDebugZip(
 func registerDebugZip(r registry.Registry) {
 	r.AddOperation(registry.OperationSpec{
 		Name:               "debug-zip/default",
-		Owner:              registry.OwnerServer,
+		Owner:              registry.OwnerWorkloadManagement,
 		Timeout:            60 * time.Minute,
 		CompatibleClouds:   registry.AllClouds,
 		CanRunConcurrently: registry.OperationCanRunConcurrently,
