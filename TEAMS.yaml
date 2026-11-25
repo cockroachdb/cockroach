@@ -85,7 +85,7 @@ cockroachlabs/workload-management:
   aliases:
     cockroachlabs/cli-prs: other
     cockroachlabs/workload-management-prs: other
-  label: T-db-server
+  label: T-workload-management
   triage_column_id: 2521812
 cockroachlabs/obs-prs:
   # The observability team uses Jira for managing issues. So there is no triage column ID.
