@@ -93,6 +93,15 @@ func processBinaryQualOp(
     op.IsExplicitOperator = true
     return &tree.BinaryExpr{Operator: op, Left: lhs, Right: rhs}, 0
   case treecmp.ComparisonOperator:
+    switch op.Symbol {
+    case treecmp.Like, treecmp.NotLike, treecmp.ILike, treecmp.NotILike:
+      // `a OPERATOR(~~) b` becomes the plain `(a LIKE b)`, since an explicit
+      // operator would format as OPERATOR(LIKE), which does not parse. The
+      // parentheses keep the precedence of OPERATOR() when pretty-printed.
+      return &tree.ParenExpr{
+        Expr: &tree.ComparisonExpr{Operator: op, Left: lhs, Right: rhs},
+      }, 0
+    }
     op.IsExplicitOperator = true
     return &tree.ComparisonExpr{Operator: op, Left: lhs, Right: rhs}, 0
   case tree.UnaryOperator:
@@ -116,6 +125,19 @@ func processBinaryQualOp(
     sqllex.Error(fmt.Sprintf("unknown binary operator %s", op))
     return nil, 1
   }
+}
+
+// checkSymbolicLikeOp rejects keyword spellings inside OPERATOR(), e.g.
+// OPERATOR(LIKE), as PostgreSQL does. The scanner lexes `~~` and LIKE into the
+// same token, so the token text, which is the lowercased keyword for a keyword
+// spelling, tells them apart. notTok is "" if there is no NOT token; kw and sym
+// are only used in the error message.
+func checkSymbolicLikeOp(sqllex sqlLexer, notTok, likeTok, kw, sym string) int {
+  if notTok == "not" || likeTok == "like" || likeTok == "ilike" {
+    sqllex.Error(fmt.Sprintf("%s is not an operator name, use %s", kw, sym))
+    return 1
+  }
+  return 0
 }
 
 func processUnaryQualOp(
@@ -1571,7 +1593,7 @@ func (u *sqlSymUnion) filterType() tree.FilterType {
 %type <*tree.TableIndexName> table_index_name
 %type <tree.TableIndexNames> table_index_name_list
 
-%type <tree.Operator> all_op qual_op operator_op
+%type <tree.Operator> all_op like_op operator_like_op qual_op operator_op operator_op_name
 
 %type <tree.IsolationLevel> iso_level
 %type <tree.UserPriority> user_priority
@@ -17914,9 +17936,51 @@ all_op:
 | SQRT { $$.val = tree.MakeUnaryOperator(tree.UnarySqrt) }
 | CBRT { $$.val = tree.MakeUnaryOperator(tree.UnaryCbrt) }
 
+// like_op matches LIKE, ILIKE, NOT LIKE and NOT ILIKE, and also ~~, ~~*, !~~
+// and !~~*, which the scanner lexes into the same keywords.
+like_op:
+  LIKE         { $$.val = treecmp.MakeComparisonOperator(treecmp.Like)     }
+| NOT_LA LIKE  { $$.val = treecmp.MakeComparisonOperator(treecmp.NotLike)  }
+| ILIKE        { $$.val = treecmp.MakeComparisonOperator(treecmp.ILike)    }
+| NOT_LA ILIKE { $$.val = treecmp.MakeComparisonOperator(treecmp.NotILike) }
+
+// operator_like_op is like_op inside OPERATOR(), where only the symbolic
+// spellings are accepted. It is not part of all_op because subquery_op uses
+// all_op and must accept the keyword spellings.
+operator_like_op:
+  LIKE
+  {
+    if code := checkSymbolicLikeOp(sqllex, "", $1, "LIKE", "~~"); code != 0 {
+      return code
+    }
+    $$.val = treecmp.MakeComparisonOperator(treecmp.Like)
+  }
+| NOT_LA LIKE
+  {
+    if code := checkSymbolicLikeOp(sqllex, $<str>1, $2, "NOT LIKE", "!~~"); code != 0 {
+      return code
+    }
+    $$.val = treecmp.MakeComparisonOperator(treecmp.NotLike)
+  }
+| ILIKE
+  {
+    if code := checkSymbolicLikeOp(sqllex, "", $1, "ILIKE", "~~*"); code != 0 {
+      return code
+    }
+    $$.val = treecmp.MakeComparisonOperator(treecmp.ILike)
+  }
+| NOT_LA ILIKE
+  {
+    if code := checkSymbolicLikeOp(sqllex, $<str>1, $2, "NOT ILIKE", "!~~*"); code != 0 {
+      return code
+    }
+    $$.val = treecmp.MakeComparisonOperator(treecmp.NotILike)
+  }
+
+// operator_op is the operator in OPERATOR(), e.g. + or pg_catalog.~~.
 operator_op:
-  all_op
-| name '.' all_op
+  operator_op_name
+| name '.' operator_op_name
   {
     // Only support operators on pg_catalog.
     if $1 != "pg_catalog" {
@@ -17924,6 +17988,10 @@ operator_op:
     }
     $$ = $3
   }
+
+operator_op_name:
+  all_op
+| operator_like_op
 
 // qual_op partially matches qualOp PostgreSQL's gram.y.
 // In an ideal circumstance, we also include non math_ops in this
@@ -17940,10 +18008,7 @@ qual_op:
 subquery_op:
   all_op
 | qual_op
-| LIKE         { $$.val = treecmp.MakeComparisonOperator(treecmp.Like)     }
-| NOT_LA LIKE  { $$.val = treecmp.MakeComparisonOperator(treecmp.NotLike)  }
-| ILIKE        { $$.val = treecmp.MakeComparisonOperator(treecmp.ILike)    }
-| NOT_LA ILIKE { $$.val = treecmp.MakeComparisonOperator(treecmp.NotILike) }
+| like_op
   // cannot put SIMILAR TO here, because SIMILAR TO is a hack.
   // the regular expression is preprocessed by a function (similar_escape),
   // and the ~ operator for posix regular expressions is used.
