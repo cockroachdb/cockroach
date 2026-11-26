@@ -1827,6 +1827,123 @@ SELECT (OPERATOR(~)((1) COLLATE ident)) AS ilike FROM ident -- fully parenthesiz
 SELECT OPERATOR(~)_ COLLATE ident AS ilike FROM ident -- literals removed
 SELECT OPERATOR(~)1 COLLATE ident AS _ FROM _ -- identifiers removed
 
+parse
+SELECT a OPERATOR(pg_catalog.~~) 'x%', a OPERATOR(~~*) 'x%', a OPERATOR(pg_catalog.!~~) 'x%', a OPERATOR(!~~*) 'x%'
+----
+SELECT (a LIKE 'x%'), (a ILIKE 'x%'), (a NOT LIKE 'x%'), (a NOT ILIKE 'x%') -- normalized!
+SELECT ((((a) LIKE ('x%')))), ((((a) ILIKE ('x%')))), ((((a) NOT LIKE ('x%')))), ((((a) NOT ILIKE ('x%')))) -- fully parenthesized
+SELECT (a LIKE '_'), (a ILIKE '_'), (a NOT LIKE '_'), (a NOT ILIKE '_') -- literals removed
+SELECT (_ LIKE 'x%'), (_ ILIKE 'x%'), (_ NOT LIKE 'x%'), (_ NOT ILIKE 'x%') -- identifiers removed
+
+parse
+SELECT a OPERATOR(pg_catalog.~~) $1
+----
+SELECT (a LIKE $1) -- normalized!
+SELECT ((((a) LIKE ($1)))) -- fully parenthesized
+SELECT (a LIKE $1) -- literals removed
+SELECT (_ LIKE $1) -- identifiers removed
+
+# OPERATOR() in a b_expr.
+parse
+SELECT a BETWEEN b OPERATOR(pg_catalog.~~) c AND d
+----
+SELECT a BETWEEN (b LIKE c) AND d -- normalized!
+SELECT ((a) BETWEEN ((((b) LIKE (c)))) AND (d)) -- fully parenthesized
+SELECT a BETWEEN (b LIKE c) AND d -- literals removed
+SELECT _ BETWEEN (_ LIKE _) AND _ -- identifiers removed
+
+# The ~~* operator cannot be split by whitespace.
+error
+SELECT a OPERATOR(~~ *) b
+----
+at or near "*": syntax error
+DETAIL: source SQL:
+SELECT a OPERATOR(~~ *) b
+                     ^
+
+# As in PostgreSQL, the keyword spellings are rejected in OPERATOR().
+error
+SELECT a OPERATOR(LIKE) b
+----
+at or near "like": syntax error: LIKE is not an operator name, use ~~
+DETAIL: source SQL:
+SELECT a OPERATOR(LIKE) b
+                  ^
+
+error
+SELECT a OPERATOR(pg_catalog.ilike) b
+----
+at or near "ilike": syntax error: ILIKE is not an operator name, use ~~*
+DETAIL: source SQL:
+SELECT a OPERATOR(pg_catalog.ilike) b
+                             ^
+
+error
+SELECT a OPERATOR(pg_catalog.NOT ILIKE) b
+----
+at or near "ilike": syntax error: NOT ILIKE is not an operator name, use !~~*
+DETAIL: source SQL:
+SELECT a OPERATOR(pg_catalog.NOT ILIKE) b
+                                 ^
+
+error
+SELECT a OPERATOR(NOT ~~) b
+----
+at or near "~": syntax error: NOT LIKE is not an operator name, use !~~
+DETAIL: source SQL:
+SELECT a OPERATOR(NOT ~~) b
+                      ^
+
+error
+SELECT a OPERATOR(! LIKE) b
+----
+at or near "!": syntax error
+DETAIL: source SQL:
+SELECT a OPERATOR(! LIKE) b
+                  ^
+
+parse
+SELECT a || b OPERATOR(pg_catalog.~~) c || d
+----
+SELECT (a || (b LIKE c)) || d -- normalized!
+SELECT ((((a) || ((((b) LIKE (c)))))) || (d)) -- fully parenthesized
+SELECT (a || (b LIKE c)) || d -- literals removed
+SELECT (_ || (_ LIKE _)) || _ -- identifiers removed
+
+parse
+SELECT a OPERATOR(pg_catalog.~~) b = c
+----
+SELECT (a LIKE b) = c -- normalized!
+SELECT (((((a) LIKE (b)))) = (c)) -- fully parenthesized
+SELECT (a LIKE b) = c -- literals removed
+SELECT (_ LIKE _) = _ -- identifiers removed
+
+parse
+SELECT a OPERATOR(pg_catalog.~~) ANY (ARRAY['x%', 'y%']), a OPERATOR(pg_catalog.!~~*) ALL (ARRAY['x%'])
+----
+SELECT a LIKE ANY (ARRAY['x%', 'y%']), a NOT ILIKE ALL (ARRAY['x%']) -- normalized!
+SELECT ((a) LIKE ANY (((ARRAY[('x%'), ('y%')])))), ((a) NOT ILIKE ALL (((ARRAY[('x%')])))) -- fully parenthesized
+SELECT a LIKE ANY (ARRAY['_', '_']), a NOT ILIKE ALL (ARRAY['_']) -- literals removed
+SELECT _ LIKE ANY (ARRAY['x%', 'y%']), _ NOT ILIKE ALL (ARRAY['x%']) -- identifiers removed
+
+error
+SELECT a OPERATOR(public.~~) b
+----
+at or near "~": syntax error: unimplemented: this syntax
+DETAIL: source SQL:
+SELECT a OPERATOR(public.~~) b
+                         ^
+HINT: You have attempted to use a feature that is not yet implemented.
+See: https://go.crdb.dev/issue-v/65017/
+
+error
+SELECT OPERATOR(pg_catalog.~~) b
+----
+at or near "EOF": syntax error: unknown unary operator LIKE
+DETAIL: source SQL:
+SELECT OPERATOR(pg_catalog.~~) b
+                                ^
+
 error
 SELECT OPERATOR(#) 5
 ----
