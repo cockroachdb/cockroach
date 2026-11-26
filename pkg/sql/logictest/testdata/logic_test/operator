@@ -47,3 +47,88 @@ query I
 SELECT ~2;
 ----
 -3
+
+subtest operator_like
+
+# The uppercase patterns tell ILIKE apart from LIKE.
+query BBBB colnames
+SELECT 'abc' OPERATOR(pg_catalog.~~) 'a%', 'abc' OPERATOR(pg_catalog.~~*) 'A%',
+       'abc' OPERATOR(pg_catalog.!~~) 'a%', 'abc' OPERATOR(pg_catalog.!~~*) 'A%'
+----
+?column?  ?column?  ?column?  ?column?
+true      true      false     false
+
+query BB
+SELECT NULL OPERATOR(pg_catalog.~~) 'a%', 'abc' OPERATOR(~~) NULL
+----
+NULL  NULL
+
+query BBBB
+SELECT 'abc' OPERATOR(pg_catalog.~~) ANY (ARRAY['x%', 'a%']),
+       'abc' OPERATOR(pg_catalog.!~~) ALL (ARRAY['x%', 'a%']),
+       'abc' OPERATOR(pg_catalog.~~*) ANY (ARRAY['x%', 'A%']),
+       'abc' OPERATOR(pg_catalog.!~~*) ALL (ARRAY['x%', 'A%'])
+----
+true  false  true  false
+
+# OPERATOR() binds more tightly than ||. This differs from PostgreSQL, where
+# the result is 'falsey'; see cockroachlabs/cockroach#6783.
+query T
+SELECT 'x' || 'abc' OPERATOR(pg_catalog.~~) 'a%' || 'y'
+----
+xtruey
+
+# The view stores the expression as LIKE.
+statement ok
+CREATE VIEW v_operator_like AS
+  SELECT 'x' || 'abc' OPERATOR(pg_catalog.~~) 'a%' || 'y' AS a,
+         'abc' OPERATOR(pg_catalog.!~~*) 'A%' AS b
+
+query TT
+SHOW CREATE VIEW v_operator_like
+----
+v_operator_like  CREATE VIEW public.v_operator_like (
+                   a,
+                   b
+                 ) AS SELECT
+                     'x':::STRING || ('abc':::STRING LIKE 'a%':::STRING) || 'y':::STRING AS a,
+                     'abc':::STRING NOT ILIKE 'A%':::STRING AS b
+
+query TB
+SELECT * FROM v_operator_like
+----
+xtruey  false
+
+# Regression test for cockroachlabs/cockroach#17558.
+query BB
+SELECT 'pg_x' OPERATOR(pg_catalog.~~) 'pg%', 'pg_x' OPERATOR(pg_catalog.!~~) 'pg%'
+----
+true  false
+
+statement ok
+CREATE TABLE operator_like_tbl (k INT PRIMARY KEY)
+
+# A trimmed-down pgjdbc DatabaseMetaData.getTables() query.
+statement ok
+PREPARE operator_like_stmt AS
+SELECT n.nspname, c.relname
+FROM pg_catalog.pg_namespace n, pg_catalog.pg_class c
+WHERE c.relnamespace = n.oid
+  AND n.nspname OPERATOR(pg_catalog.~~) $1 AND c.relname OPERATOR(pg_catalog.~~) $2
+  AND (false OR ( c.relkind = 'r' AND n.nspname OPERATOR(pg_catalog.!~) '^pg_' AND n.nspname <> 'information_schema' ))
+
+query TT
+EXECUTE operator_like_stmt('public', 'operator\_like%')
+----
+public  operator_like_tbl
+
+statement error pgcode 0A000 unimplemented: this syntax
+SELECT 'abc' OPERATOR(public.~~) 'a%'
+
+statement error pgcode 42601 unknown unary operator LIKE
+SELECT OPERATOR(pg_catalog.~~) 'a%'
+
+statement error pgcode 42601 LIKE is not an operator name, use ~~
+SELECT 'abc' OPERATOR(pg_catalog.LIKE) 'a%'
+
+subtest end
