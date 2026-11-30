@@ -229,6 +229,21 @@ var UseStreamerEnabled = settings.RegisterBoolSetting(
 	true,
 )
 
+// IndexLookupIntegrityAssertionDisabled is an escape hatch for the assertions
+// that index joins (and lookup joins on a key) fetch the expected number of
+// rows. A single corrupt index entry trips these assertions for every statement
+// that reads it, so this lets operators keep their workload running (with
+// possibly incorrect results) while they repair the corruption.
+var IndexLookupIntegrityAssertionDisabled = settings.RegisterBoolSetting(
+	settings.ApplicationLevel,
+	"sql.index_lookup_integrity_assertion.unsafe.disabled",
+	"if true, index joins and lookup joins that fetch an unexpected number of "+
+		"rows, which usually indicates index corruption, report an internal error "+
+		"instead of failing the statement; such statements may return incorrect results",
+	false,
+	settings.WithUnsafe,
+)
+
 // This number was chosen by running TPCH queries 3, 4, 5, 9, and 19 with
 // varying batch sizes and choosing the smallest batch size that offered a
 // significant performance improvement. Larger batch sizes offered small to no
