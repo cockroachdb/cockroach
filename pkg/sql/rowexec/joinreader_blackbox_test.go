@@ -8,18 +8,23 @@ package rowexec_test
 import (
 	"context"
 	"fmt"
+	"math"
+	"regexp"
 	"testing"
 
 	"github.com/cockroachdb/cockroach/pkg/base"
 	"github.com/cockroachdb/cockroach/pkg/keys"
+	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/sql"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/desctestutils"
 	"github.com/cockroachdb/cockroach/pkg/sql/execinfra"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/testutils/serverutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/sqlutils"
+	"github.com/cockroachdb/cockroach/pkg/util/encoding"
 	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
+	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing/tracingpb"
 	"github.com/stretchr/testify/require"
@@ -101,4 +106,52 @@ func TestJoinReaderUsesBatchLimit(t *testing.T) {
 	sp, ok := rec.FindSpan("join reader")
 	require.True(t, ok)
 	require.Greater(t, tracing.CountLogMessages(sp, fmt.Sprintf("Scan /Table/%d", tableID)), 1)
+}
+
+// TestIndexJoinRowCountAssertion verifies that index joins in both execution
+// engines fail when a secondary index entry has no matching primary index row,
+// and that they log the mismatch instead when the assertion is disabled.
+func TestIndexJoinRowCountAssertion(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	srv, sqlDB, kvDB := serverutils.StartServer(t, base.TestServerArgs{})
+	defer srv.Stopper().Stop(ctx)
+	s := srv.ApplicationLayer()
+	r := sqlutils.MakeSQLRunner(sqlDB)
+
+	r.Exec(t, `CREATE TABLE t (k INT PRIMARY KEY, v INT, w INT, INDEX v_idx (v))`)
+	r.Exec(t, `INSERT INTO t VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300)`)
+
+	// Corrupt the table by deleting the primary index row for k=2, leaving its
+	// v_idx entry dangling.
+	tableDesc := desctestutils.TestingGetPublicTableDescriptor(kvDB, s.Codec(), "defaultdb", "t")
+	pkPrefix := s.Codec().IndexPrefix(uint32(tableDesc.GetID()), uint32(tableDesc.GetPrimaryIndexID()))
+	key := roachpb.Key(encoding.EncodeVarintAscending(pkPrefix, 2))
+	_, err := kvDB.DelRange(ctx, key, key.PrefixEnd(), false /* returnKeys */)
+	require.NoError(t, err)
+
+	const query = `SELECT k, v, w FROM t@v_idx WHERE v > 0 ORDER BY k`
+	for _, vectorize := range []string{"on", "off"} {
+		t.Run("vectorize="+vectorize, func(t *testing.T) {
+			r.Exec(t, "SET vectorize = "+vectorize)
+
+			execinfra.IndexLookupIntegrityAssertionDisabled.Override(ctx, &s.ClusterSettings().SV, false)
+			r.ExpectErr(t, `expected to fetch \d+ rows, found \d+`, query)
+
+			execinfra.IndexLookupIntegrityAssertionDisabled.Override(ctx, &s.ClusterSettings().SV, true)
+			startTime := timeutil.Now().UnixNano()
+			r.CheckQueryResults(t, query, [][]string{{"1", "10", "100"}, {"3", "30", "300"}})
+
+			log.FlushFiles()
+			entries, err := log.FetchEntriesFromFiles(
+				startTime, math.MaxInt64, 100,
+				regexp.MustCompile(`expected to fetch \d+ rows, found \d+`),
+				log.WithMarkedSensitiveData,
+			)
+			require.NoError(t, err)
+			require.NotEmpty(t, entries)
+		})
+	}
 }

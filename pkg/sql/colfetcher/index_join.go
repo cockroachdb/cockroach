@@ -33,6 +33,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/rowinfra"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/sql/sessiondata"
+	"github.com/cockroachdb/cockroach/pkg/sql/sqltelemetry"
 	"github.com/cockroachdb/cockroach/pkg/sql/types"
 	"github.com/cockroachdb/cockroach/pkg/util/intsets"
 	"github.com/cockroachdb/cockroach/pkg/util/metamorphic"
@@ -257,7 +258,12 @@ func (s *ColIndexJoin) Next() coldata.Batch {
 				// still has the references to it.
 				s.spanAssembler.AccountForSpans()
 				s.state = indexJoinConstructingSpans
-				s.assertScanRowCounts()
+				if err := s.assertScanRowCounts(); err != nil {
+					if !execinfra.IndexLookupIntegrityAssertionDisabled.Get(&s.flowCtx.Cfg.Settings.SV) {
+						colexecerror.InternalError(err)
+					}
+					sqltelemetry.RecordError(s.Ctx, err, &s.flowCtx.Cfg.Settings.SV)
+				}
 				s.scanRowCounts.actual = 0
 				continue
 			}
@@ -339,22 +345,23 @@ func (s *ColIndexJoin) getRowSize(idx int) int64 {
 // input rows. The only exception is when the locking wait policy is
 // SKIP LOCKED, in which case the number of fetched rows may be less than
 // the number of input rows, but never greater.
-func (s *ColIndexJoin) assertScanRowCounts() {
+func (s *ColIndexJoin) assertScanRowCounts() error {
 	if s.lockingWaitPolicy == descpb.ScanLockingWaitPolicy_SKIP_LOCKED {
 		if s.scanRowCounts.actual > s.scanRowCounts.expected {
-			colexecerror.InternalError(errors.AssertionFailedf(
+			return errors.AssertionFailedf(
 				"expected to fetch no more than %d rows, found %d",
 				s.scanRowCounts.expected, s.scanRowCounts.actual,
-			))
+			)
 		}
 	} else {
 		if s.scanRowCounts.actual != s.scanRowCounts.expected {
-			colexecerror.InternalError(errors.AssertionFailedf(
+			return errors.AssertionFailedf(
 				"expected to fetch %d rows, found %d",
 				s.scanRowCounts.expected, s.scanRowCounts.actual,
-			))
+			)
 		}
 	}
+	return nil
 }
 
 // getBatchSize calculates the size of the entire current batch. Note that it

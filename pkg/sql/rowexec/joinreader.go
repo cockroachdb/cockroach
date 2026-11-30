@@ -33,6 +33,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/scrub"
 	"github.com/cockroachdb/cockroach/pkg/sql/sem/tree"
 	"github.com/cockroachdb/cockroach/pkg/sql/sqlerrors"
+	"github.com/cockroachdb/cockroach/pkg/sql/sqltelemetry"
 	"github.com/cockroachdb/cockroach/pkg/sql/types"
 	"github.com/cockroachdb/cockroach/pkg/util"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
@@ -935,8 +936,11 @@ func (jr *joinReader) readInput() (
 
 	// Assert that the correct number of rows were fetched in the last batch.
 	if err := jr.assertBatchRowCounts(); err != nil {
-		jr.MoveToDraining(err)
-		return jrStateUnknown, nil, jr.DrainHelper()
+		if !execinfra.IndexLookupIntegrityAssertionDisabled.Get(&jr.FlowCtx.Cfg.Settings.SV) {
+			jr.MoveToDraining(err)
+			return jrStateUnknown, nil, jr.DrainHelper()
+		}
+		sqltelemetry.RecordError(jr.Ctx(), err, &jr.FlowCtx.Cfg.Settings.SV)
 	}
 
 	// Read the next batch of input rows.
