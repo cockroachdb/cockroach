@@ -167,14 +167,14 @@ load(
 go_download_sdk(
     name = "go_sdk",
     sdks = {
-        "darwin_amd64": ("go1.23.12.darwin-amd64.tar.gz", "45975a34d0a3d67a9714c0bb8b6d26ea07419f1b9fb106bd0db0b3d740ed9890"),
-        "darwin_arm64": ("go1.23.12.darwin-arm64.tar.gz", "67e297244130db87649d7e49796c90c5b6f03bf10cea8403ced9f5876397bede"),
-        "linux_amd64": ("go1.23.12.linux-amd64.tar.gz", "63def250aafef208d55188f4fcc610320388a64a371595316a3b9001801be05a"),
-        "linux_arm64": ("go1.23.12.linux-arm64.tar.gz", "c1b91885f7233edc1dddc0b2b0805014e8d03a36983ba42700898277dddeeea6"),
-        "linux_s390x": ("go1.23.12.linux-s390x.tar.gz", "8e33d7e1cc3bd4b95107a0577a90f623bb3501d3d05da2f5a7d93ca048fe664d"),
-        "windows_amd64": ("go1.23.12.windows-amd64.tar.gz", "aa7ac5fae90e3b63f52e62eb3662b2f46abf96c764ba5b3f9fb82ebbd39809ae"),
+        "darwin_amd64": ("go1.23.12.darwin-amd64.tar.gz", "b45c9275941334d846b6c5ab5e0a95222612bc41ef953ce08b57e5ac652d50bb"),
+        "darwin_arm64": ("go1.23.12.darwin-arm64.tar.gz", "e5b0e6f4eb04a9586730de3fd9ab8aeb4b267ca63e10ea836f1c1ac2977e5a37"),
+        "linux_amd64": ("go1.23.12.linux-amd64.tar.gz", "9cca19773cdbf163bb9742945fc746d1cad09efd3fb8d3135d193de39e1e4918"),
+        "linux_arm64": ("go1.23.12.linux-arm64.tar.gz", "15a757ba946b71de94abd5aa93f950e362dea048dcfa1fdb79092c6ac55df9ab"),
+        "linux_s390x": ("go1.23.12.linux-s390x.tar.gz", "324f347b826a04c134d2bcf132d1dd7253276a796953bc8fe15139653b3cf656"),
+        "windows_amd64": ("go1.23.12.windows-amd64.tar.gz", "4e5dcb729c2ca60c379866e12e53fda38432c73bb739d7632611d87ca1326302"),
     },
-    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261020-194924/{}"],
+    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261130-193826/{}"],
     version = "1.23.12",
 )
 
@@ -658,8 +658,8 @@ go_download_sdk(
     # able to provide additional diagnostic information such as the expected version of OpenSSL.
     experiments = ["boringcrypto"],
     sdks = {
-        "linux_amd64": ("go1.23.12fips.linux-amd64.tar.gz", "180a9b7affc052147742dadb9c8978ae17f75adc2a44fbc49d1eb8808b49648e"),
+        "linux_amd64": ("go1.23.12fips.linux-amd64.tar.gz", "a3be56059ade515c24a053b091d65c6997345220dd81e85695c2bf1079678878"),
     },
-    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261020-194924/{}"],
+    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261130-193826/{}"],
     version = "1.23.12fips",
 )
