@@ -4924,6 +4924,7 @@ func (t *lockTableImpl) tryClearLocksGE(key roachpb.Key) []roachpb.LockAcquisiti
 
 		// Add any held locks to the slice of returned LockAcquisitions that the RHS
 		// should attempt.
+		l.mu.Lock()
 		for hl := l.holders.Front(); hl != nil; hl = hl.Next() {
 			tl := hl.Value
 			// The returned locks are used to populate a new
@@ -4946,6 +4947,7 @@ func (t *lockTableImpl) tryClearLocksGE(key roachpb.Key) []roachpb.LockAcquisiti
 				}
 			}
 		}
+		l.mu.Unlock()
 
 		if l.tryClearLock(true) {
 			locksToClear = append(locksToClear, l)
