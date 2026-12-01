@@ -764,7 +764,11 @@ func (g *multiSpanGenerator) getInequalityBounds(
 
 	// pickTightest selects the tightest bound from a slice. For start bounds
 	// (wantMax=true), picks the maximum; for end bounds (wantMax=false), picks
-	// the minimum. When two bounds are equal, an exclusive bound is tighter.
+	// the minimum. When two bounds are equal, an exclusive bound is tighter. A
+	// NULL bound is returned immediately, because inequalities are
+	// null-rejecting and the span builder filters out the row when it sees a
+	// NULL bound. NULL can't take part in the comparison, since it sorts before
+	// every other value and would lose to any non-NULL start bound.
 	pickTightest := func(
 		bounds []inequalityBound, wantMax bool,
 	) (best *rowenc.EncDatum, bestInclusive bool, err error) {
@@ -772,6 +776,9 @@ func (g *multiSpanGenerator) getInequalityBounds(
 			resolved := resolveBound(bounds[i].expr)
 			if resolved == nil {
 				continue
+			}
+			if resolved.IsNull() {
+				return resolved, bounds[i].inclusive, nil
 			}
 			if best == nil {
 				best = resolved

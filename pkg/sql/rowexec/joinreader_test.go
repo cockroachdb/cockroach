@@ -689,6 +689,44 @@ func TestJoinReader(t *testing.T) {
 			expected:    "[[11]]",
 		},
 		{
+			description: "Test inner lookup join with NULL input start bound and constant start bound",
+			post: execinfrapb.PostProcessSpec{
+				Projection:    true,
+				OutputColumns: []uint32{0, 1, 3},
+			},
+			input: [][]tree.Datum{
+				// No match for this row because inequalities are null-rejecting.
+				{tree.NewDInt(1), tree.DNull},
+				{tree.NewDInt(1), tree.NewDInt(8)},
+				{tree.NewDInt(2), tree.NewDInt(3)},
+			},
+			fetchCols:   []uint32{0, 1},
+			lookupExpr:  "@3 = @1 AND @4 >= @2 AND @4 >= 7",
+			joinType:    descpb.InnerJoin,
+			inputTypes:  types.TwoIntCols,
+			outputTypes: types.ThreeIntCols,
+			expected:    "[[1 8 8] [1 8 9] [2 3 7] [2 3 8] [2 3 9]]",
+		},
+		{
+			description: "Test inner lookup join with NULL input end bound and constant end bound",
+			post: execinfrapb.PostProcessSpec{
+				Projection:    true,
+				OutputColumns: []uint32{0, 1, 3},
+			},
+			input: [][]tree.Datum{
+				// No match for this row because inequalities are null-rejecting.
+				{tree.NewDInt(1), tree.DNull},
+				{tree.NewDInt(1), tree.NewDInt(1)},
+				{tree.NewDInt(2), tree.NewDInt(5)},
+			},
+			fetchCols:   []uint32{0, 1},
+			lookupExpr:  "@3 = @1 AND @4 <= @2 AND @4 <= 2",
+			joinType:    descpb.InnerJoin,
+			inputTypes:  types.TwoIntCols,
+			outputTypes: types.ThreeIntCols,
+			expected:    "[[1 1 0] [1 1 1] [2 5 0] [2 5 1] [2 5 2]]",
+		},
+		{
 			description: "Test left outer lookup join on secondary index with lookup expr",
 			indexIdx:    1,
 			post: execinfrapb.PostProcessSpec{
