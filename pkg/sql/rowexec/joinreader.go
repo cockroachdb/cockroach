@@ -9,6 +9,7 @@ import (
 	"context"
 	"math"
 	"sort"
+	"time"
 	"unsafe"
 
 	"github.com/cockroachdb/cockroach/pkg/kv"
@@ -39,6 +40,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/cockroachdb/cockroach/pkg/util/mon"
 	"github.com/cockroachdb/cockroach/pkg/util/optional"
+	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/errors"
 )
 
@@ -898,6 +900,10 @@ func (jr *joinReader) getBatchBytesLimit() rowinfra.BytesLimit {
 	return rowinfra.GetDefaultBatchBytesLimit(jr.FlowCtx.EvalCtx.TestingKnobs.ForceProductionValues)
 }
 
+// indexLookupIntegrityAssertionEvery rate-limits suppressed assertion reports.
+// It's a util.EveryN, not a log.EveryN, so vmodule can't bypass the limit.
+var indexLookupIntegrityAssertionEvery = util.Every(10 * time.Second)
+
 // readInput reads the next batch of input rows and starts an index scan, which
 // for lookup join is the lookup of matching KVs for a batch of input rows.
 // It can sometimes emit a single row on behalf of the previous batch.
@@ -947,7 +953,9 @@ func (jr *joinReader) readInput() (
 			jr.MoveToDraining(err)
 			return jrStateUnknown, nil, jr.DrainHelper()
 		}
-		sqltelemetry.RecordError(jr.Ctx(), err, &jr.FlowCtx.Cfg.Settings.SV)
+		if indexLookupIntegrityAssertionEvery.ShouldProcess(timeutil.Now()) {
+			sqltelemetry.RecordError(jr.Ctx(), err, &jr.FlowCtx.Cfg.Settings.SV)
+		}
 	}
 
 	// Read the next batch of input rows.

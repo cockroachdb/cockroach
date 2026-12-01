@@ -36,10 +36,12 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/sessiondata"
 	"github.com/cockroachdb/cockroach/pkg/sql/sqltelemetry"
 	"github.com/cockroachdb/cockroach/pkg/sql/types"
+	"github.com/cockroachdb/cockroach/pkg/util"
 	"github.com/cockroachdb/cockroach/pkg/util/intsets"
 	"github.com/cockroachdb/cockroach/pkg/util/metamorphic"
 	"github.com/cockroachdb/cockroach/pkg/util/mon"
 	"github.com/cockroachdb/cockroach/pkg/util/syncutil"
+	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing"
 	"github.com/cockroachdb/errors"
 )
@@ -171,6 +173,10 @@ const (
 	indexJoinDone
 )
 
+// indexLookupIntegrityAssertionEvery rate-limits suppressed assertion reports.
+// It's a util.EveryN, not a log.EveryN, so vmodule can't bypass the limit.
+var indexLookupIntegrityAssertionEvery = util.Every(10 * time.Second)
+
 // Next is part of the Operator interface.
 func (s *ColIndexJoin) Next() coldata.Batch {
 	for {
@@ -275,7 +281,9 @@ func (s *ColIndexJoin) Next() coldata.Batch {
 					if !execinfra.IndexLookupIntegrityAssertionDisabled.Get(&s.flowCtx.Cfg.Settings.SV) {
 						colexecerror.InternalError(err)
 					}
-					sqltelemetry.RecordError(s.Ctx, err, &s.flowCtx.Cfg.Settings.SV)
+					if indexLookupIntegrityAssertionEvery.ShouldProcess(timeutil.Now()) {
+						sqltelemetry.RecordError(s.Ctx, err, &s.flowCtx.Cfg.Settings.SV)
+					}
 				}
 				s.scanRowCounts.actual = 0
 				continue
