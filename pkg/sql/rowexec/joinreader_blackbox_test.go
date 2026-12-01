@@ -155,6 +155,8 @@ func TestIndexJoinRowCountAssertion(t *testing.T) {
 			startTime := timeutil.Now().UnixNano()
 			r.CheckQueryResults(t, query, [][]string{{"1", "10", "100"}, {"3", "30", "300"}})
 
+			// Each engine's rate limiter is per process, so this check relies on it
+			// not having fired yet in this process (e.g. go test -count=2 would fail).
 			log.FlushFiles()
 			entries, err := log.FetchEntriesFromFiles(
 				startTime, math.MaxInt64, 100,
