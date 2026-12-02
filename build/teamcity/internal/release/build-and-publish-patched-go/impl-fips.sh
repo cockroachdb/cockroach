@@ -41,6 +41,11 @@ rm ./patches/023-crypto-tls-fix-config-time.patch
 # Lower the requirements in case we need to bootstrap with an older Go version
 sed -i "s/go mod tidy/go mod tidy -go=1.16/g" scripts/create-secondary-patch.sh
 GOLANG_REPO=https://github.com/cockroachdb/go.git ./scripts/full-initialize-repo.sh "$GOCOMMIT"
+# Setup re-vendors std's dependencies from the module proxy, which reverts
+# our fork's changes to vendored packages (e.g. the x/net/idna fix for
+# CVE-2026-39821). golang-fips only adds its own module to src/vendor, so
+# restore golang.org/x from the fork commit.
+git -C go checkout "$GOCOMMIT" -- src/vendor/golang.org
 cd go/src
 # add a special version modifier so we can explicitly use it in bazel
 sed -i '1 s/$/fips/' ../VERSION
