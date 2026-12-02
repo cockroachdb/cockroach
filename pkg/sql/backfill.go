@@ -83,7 +83,7 @@ var indexBackfillBatchSize = settings.RegisterIntSetting(
 	"bulkio.index_backfill.batch_size",
 	"the number of rows for which we construct index entries in a single batch",
 	30000,
-	settings.NonNegativeInt, /* validateFn */
+	settings.PositiveInt, /* validateFn */
 )
 
 // columnBackfillBatchSize is the maximum number of rows we update at once when
