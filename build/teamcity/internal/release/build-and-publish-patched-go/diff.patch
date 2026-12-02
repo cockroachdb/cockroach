@@ -1375,3 +1375,43 @@ index aa8caaadda..7916bde1f8 100644
  		{runtime.Sudog{}, 56, 88},  // sudog, but exported for testing
  	}
  
+diff --git a/src/vendor/golang.org/x/net/idna/idna10.0.0.go b/src/vendor/golang.org/x/net/idna/idna10.0.0.go
+index 7b37178847..0743e9169f 100644
+--- a/src/vendor/golang.org/x/net/idna/idna10.0.0.go
++++ b/src/vendor/golang.org/x/net/idna/idna10.0.0.go
+@@ -362,7 +362,8 @@ func (p *Profile) process(s string, toASCII bool) (string, error) {
+ 			continue
+ 		}
+ 		if strings.HasPrefix(label, acePrefix) {
+-			u, err2 := decode(label[len(acePrefix):])
++			enc := label[len(acePrefix):]
++			u, err2 := decode(enc)
+ 			if err2 != nil {
+ 				if err == nil {
+ 					err = err2
+@@ -370,6 +371,9 @@ func (p *Profile) process(s string, toASCII bool) (string, error) {
+ 				// Spec says keep the old label.
+ 				continue
+ 			}
++			if err == nil && len(u) > 0 && isASCII(u) {
++				err = punyError(enc)
++			}
+ 			isBidi = isBidi || bidirule.DirectionString(u) != bidi.LeftToRight
+ 			labels.set(u)
+ 			if err == nil && p.fromPuny != nil {
+@@ -424,6 +428,15 @@ func (p *Profile) process(s string, toASCII bool) (string, error) {
+ 	return s, err
+ }
+ 
++func isASCII(s string) bool {
++	for _, c := range []byte(s) {
++		if c >= 0x80 {
++			return false
++		}
++	}
++	return true
++}
++
+ func normalize(p *Profile, s string) (mapped string, isBidi bool, err error) {
+ 	// TODO: consider first doing a quick check to see if any of these checks
+ 	// need to be done. This will make it slower in the general case, but
