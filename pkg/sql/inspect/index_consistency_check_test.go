@@ -9,6 +9,7 @@ import (
 	"context"
 	gosql "database/sql"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/jobs"
 	"github.com/cockroachdb/cockroach/pkg/keys"
 	"github.com/cockroachdb/cockroach/pkg/kv"
+	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/sql"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/desctestutils"
@@ -27,6 +29,8 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/testutils/serverutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/skip"
 	"github.com/cockroachdb/cockroach/pkg/testutils/sqlutils"
+	"github.com/cockroachdb/cockroach/pkg/util/encoding"
+	"github.com/cockroachdb/cockroach/pkg/util/hlc"
 	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/cockroachdb/errors"
@@ -942,4 +946,173 @@ func TestInspectASOFAfterPrimaryKeySwap(t *testing.T) {
 		// Expecting the commit to fail due to the schema change after ASOF time.
 		require.Contains(t, err.Error(), "TransactionRetryError")
 	})
+}
+
+// TestIndexConsistencyCheckEmptyPartitionGap runs INSPECT jobs over the real
+// range boundaries of tables list-partitioned on STRING and INT columns.
+// Partition zone configs split ranges at each partition's span
+// [v, v.PrefixEnd()), so the range after a partition starts at
+// key(v).PrefixEnd(), which does not decode as a key. That range holds no rows,
+// so the index consistency check must derive its bounds from that undecodable
+// start key. For the INT 255, which encodes as f6 ff, PrefixEnd also drops the
+// trailing 0xff byte.
+func TestIndexConsistencyCheckEmptyPartitionGap(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+
+	// rangeSpans is populated once the partition splits exist. The knob stands
+	// in for a multi-node PartitionSpans, which would assign each range to its
+	// leaseholder, instead of the single node merging them into one span.
+	var rangeSpans []roachpb.Span
+	s, db, kvDB := serverutils.StartServer(t, base.TestServerArgs{
+		Knobs: base.TestingKnobs{
+			JobsTestingKnobs: jobs.NewTestingKnobsWithShortIntervals(),
+			Inspect: &sql.InspectTestingKnobs{
+				OverrideSpans: func([]roachpb.Span) []roachpb.Span { return rangeSpans },
+			},
+		},
+	})
+	defer s.Stopper().Stop(ctx)
+
+	codec := s.ApplicationLayer().Codec()
+	execCfg := s.ApplicationLayer().ExecutorConfig().(sql.ExecutorConfig)
+	r := sqlutils.MakeSQLRunner(db)
+	r.Exec(t, `CREATE DATABASE test`)
+
+	for _, tc := range []struct {
+		name    string
+		colType string
+		// values are the two partition values, as SQL literals.
+		values [2]string
+		// encode appends the key encoding of the first partition value.
+		encode func(prefix []byte) []byte
+	}{
+		{
+			name: "string", colType: "STRING", values: [2]string{"'a'", "'b'"},
+			encode: func(prefix []byte) []byte { return encoding.EncodeStringAscending(prefix, "a") },
+		},
+		{
+			name: "int", colType: "INT", values: [2]string{"255", "300"},
+			encode: func(prefix []byte) []byte { return encoding.EncodeVarintAscending(prefix, 255) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tbl := "p_" + tc.name
+			r.Exec(t, fmt.Sprintf(`CREATE TABLE test.%[1]s (
+				k %[2]s NOT NULL,
+				id INT NOT NULL,
+				val INT,
+				PRIMARY KEY (k, id),
+				INDEX idx (val)
+			) PARTITION BY LIST (k) (
+				PARTITION a VALUES IN (%[3]s),
+				PARTITION b VALUES IN (%[4]s)
+			)`, tbl, tc.colType, tc.values[0], tc.values[1]))
+			r.Exec(t, fmt.Sprintf(`ALTER PARTITION a OF INDEX test.%[1]s@%[1]s_pkey CONFIGURE ZONE USING gc.ttlseconds = 1001`, tbl))
+			r.Exec(t, fmt.Sprintf(`ALTER PARTITION b OF INDEX test.%[1]s@%[1]s_pkey CONFIGURE ZONE USING gc.ttlseconds = 1002`, tbl))
+			r.Exec(t, fmt.Sprintf(`INSERT INTO test.%s SELECT k, i, i
+				FROM unnest(ARRAY[%s, %s]) AS k, generate_series(1, 10) AS g(i)`, tbl, tc.values[0], tc.values[1]))
+
+			tableDesc := desctestutils.TestingGetPublicTableDescriptor(kvDB, codec, "test", tbl)
+			pkSpan := tableDesc.PrimaryIndexSpan(codec)
+			prefix := rowenc.MakeIndexKeyPrefix(codec, tableDesc.GetID(), tableDesc.GetPrimaryIndex().GetID())
+			gapStart := roachpb.Key(tc.encode(prefix)).PrefixEnd()
+
+			// Wait for the partition splits, then use the range boundaries within
+			// the primary index as the job's spans.
+			testutils.SucceedsSoon(t, func() error {
+				rows := r.Query(t, fmt.Sprintf(
+					`SELECT raw_start_key FROM [SHOW RANGES FROM INDEX test.%[1]s@%[1]s_pkey WITH KEYS] ORDER BY raw_start_key`, tbl))
+				defer rows.Close()
+				var boundaries []roachpb.Key
+				for rows.Next() {
+					var k []byte
+					require.NoError(t, rows.Scan(&k))
+					if pkSpan.ContainsKey(k) && !pkSpan.Key.Equal(k) {
+						boundaries = append(boundaries, k)
+					}
+				}
+				require.NoError(t, rows.Err())
+				if !slices.ContainsFunc(boundaries, gapStart.Equal) {
+					return errors.Newf("no range starts at %s yet; boundaries: %v", gapStart, boundaries)
+				}
+				rangeSpans = nil
+				start := pkSpan.Key
+				for _, b := range append(boundaries, pkSpan.EndKey) {
+					rangeSpans = append(rangeSpans, roachpb.Span{Key: start, EndKey: b})
+					start = b
+				}
+				return nil
+			})
+			t.Logf("job spans: %v", rangeSpans)
+
+			checks, err := ChecksForTable(ctx, &execCfg, tableDesc, nil /* expectedRowCount */)
+			require.NoError(t, err)
+			var timestampStr string
+			r.QueryRow(t, "SELECT cluster_logical_timestamp()::STRING").Scan(&timestampStr)
+			asOf, err := hlc.ParseHLC(timestampStr)
+			require.NoError(t, err)
+
+			job, err := TriggerJob(ctx, "inspect partition gap", &execCfg, checks, asOf)
+			require.NoError(t, err)
+			require.NoError(t, job.AwaitCompletion(ctx))
+		})
+	}
+}
+
+// TestIndexConsistencyCheckRegionalByRowEmptyRegion runs INSPECT on a REGIONAL
+// BY ROW table with a dangling secondary index entry in a region that has no
+// rows. The job checks that region's span [/us-central1,
+// /us-central1.PrefixEnd()) on its own, and the span's empty, undecodable end
+// key must still bound a predicate that covers the dangling entry.
+func TestIndexConsistencyCheckRegionalByRowEmptyRegion(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	issueLogger := &testIssueCollector{}
+	s, db, kvDB := serverutils.StartServer(t, base.TestServerArgs{
+		Knobs: base.TestingKnobs{
+			JobsTestingKnobs: jobs.NewTestingKnobsWithShortIntervals(),
+			Inspect:          &sql.InspectTestingKnobs{InspectIssueLogger: issueLogger},
+		},
+	})
+	defer s.Stopper().Stop(ctx)
+
+	codec := s.ApplicationLayer().Codec()
+	execCfg := s.ApplicationLayer().ExecutorConfig().(sql.ExecutorConfig)
+	ie := s.ApplicationLayer().InternalExecutor().(*sql.InternalExecutor)
+	r := sqlutils.MakeSQLRunner(db)
+
+	// Outside of a multi-region database, tests treat a table whose primary key
+	// starts with an enum column named crdb_region as REGIONAL BY ROW.
+	r.Exec(t, `CREATE DATABASE test`)
+	r.Exec(t, `CREATE TYPE test.region_enum AS ENUM ('us-east1', 'us-central1', 'us-west1')`)
+	r.Exec(t, `CREATE TABLE test.t (
+		crdb_region test.region_enum NOT NULL,
+		id INT NOT NULL,
+		val INT,
+		PRIMARY KEY (crdb_region, id),
+		INDEX idx (val)
+	)`)
+	r.Exec(t, `INSERT INTO test.t SELECT r::test.region_enum, i, i
+		FROM unnest(ARRAY['us-east1', 'us-west1']) AS r, generate_series(1, 10) AS g(i)`)
+
+	basicDesc := desctestutils.TestingGetPublicTableDescriptor(kvDB, codec, "test", "t")
+	tableDesc, err := loadTableDesc(ctx, &execCfg, basicDesc.GetID(), basicDesc.GetVersion(), s.Clock().Now())
+	require.NoError(t, err)
+	require.True(t, isRegionalByRow(tableDesc))
+	idx, err := catalog.MustFindIndexByName(tableDesc, "idx")
+	require.NoError(t, err)
+	row, err := ie.QueryRowEx(ctx, "dangling-row", nil, /* txn */
+		sessiondata.NodeUserSessionDataOverride, `SELECT 'us-central1'::test.region_enum, 7, 7`)
+	require.NoError(t, err)
+	require.NoError(t, insertSecondaryIndexEntry(ctx, codec, row, kvDB, tableDesc, idx))
+
+	_, err = db.Exec(`INSPECT TABLE test.t WITH OPTIONS INDEX ALL`)
+	require.ErrorContains(t, err, expectedInspectFoundInconsistencies)
+	require.Equal(t, 1, issueLogger.numIssuesFound(), "issues: %v", issueLogger)
+	require.Equal(t, "dangling_secondary_index_entry", string(issueLogger.issue(0).ErrorType))
 }
