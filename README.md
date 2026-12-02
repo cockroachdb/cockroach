@@ -80,6 +80,8 @@ We welcome your contributions! If you're looking for issues to work on, try look
 
 See [our wiki](https://wiki.crdb.io/wiki/spaces/CRDB/pages/73204033/Contributing+to+CockroachDB) for more details.
 
+Cockroach Labs employees: do not fork or push to this repository. Make changes in `cockroachlabs/cockroach` instead.
+
 Engineering discussions take place on our public mailing list, [cockroach-db@googlegroups.com](https://groups.google.com/forum/#!forum/cockroach-db). Also please join our [Community Slack](https://go.crdb.dev/p/slack) (there's a dedicated #contributors channel!) to ask questions, discuss your ideas, and connect with other contributors.
 
 ## Design

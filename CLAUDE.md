@@ -2,6 +2,21 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## For Cockroach Labs employees
+
+If you are a Cockroach Labs employee, or an agent working for one, do not
+develop in this repository:
+
+- Do not fork `cockroachdb/cockroach`, and do not push branches to it or to
+  any fork of it. Anything pushed to a fork of this repository is public and
+  stays readable through this repository, even after it is deleted.
+- Make code changes in `cockroachlabs/cockroach` and follow that repository's
+  `CLAUDE.md`.
+- If a push is refused, stop and ask. Do not work around it.
+
+Everyone else: contributions through a fork of this repository are welcome,
+as described in the Contributing section of `README.md`.
+
 ## CockroachDB Development Environment
 
 CockroachDB is a distributed SQL database written in Go. We use Bazel as a build
