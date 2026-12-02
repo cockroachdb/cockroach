@@ -82,6 +82,7 @@ go_test(
     name = "inspect_test",
     size = "large",
     srcs = [
+        "check_helpers_test.go",
         "cluster_runner_test.go",
         "index_consistency_check_test.go",
         "inspect_metrics_test.go",

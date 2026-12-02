@@ -339,13 +339,23 @@ func getPredicateAndQueryArgs(
 
 		// No rows exist in this span. Derive bounds directly from the span
 		// keys so callers still receive a predicate scoped to the span. The
-		// span.Key is inclusive and span.EndKey is exclusive, matching
-		// roachpb.Span conventions.
-		startDatums, err := decodeSpanKey(cfg.Codec, span.Key, pkColDirs, pkColTypes, alloc)
+		// start bound is inclusive unless span.Key is the PrefixEnd of a key
+		// prefix. Such a key is rendered as the prefix's datums with an
+		// exclusive bound, comparing only the leading primary key columns the
+		// prefix covers: the rows at or after key('a').PrefixEnd() are exactly
+		// the rows whose first column is > 'a'.
+		startDatums, startIsPrefixEnd, err := decodeSpanBoundary(
+			cfg.Codec, tableDesc, priIndex, span.Key, pkColDirs, pkColTypes, alloc,
+		)
 		if err != nil {
 			return "", nil, false, errors.Wrap(err, "decoding span start key")
 		}
-		endDatums, err := decodeSpanKey(cfg.Codec, span.EndKey, pkColDirs, pkColTypes, alloc)
+		// RenderQueryBounds always renders an inclusive end bound, which is what
+		// an end key that is the PrefixEnd of a prefix needs: the rows before
+		// key('a').PrefixEnd() are exactly the rows whose first column is <= 'a'.
+		endDatums, _, err := decodeSpanBoundary(
+			cfg.Codec, tableDesc, priIndex, span.EndKey, pkColDirs, pkColTypes, alloc,
+		)
 		if err != nil {
 			return "", nil, false, errors.Wrap(err, "decoding span end key")
 		}
@@ -353,7 +363,7 @@ func getPredicateAndQueryArgs(
 		predicate, err = spanutils.RenderQueryBounds(
 			encodedPkColNames, pkColDirs, pkColTypes,
 			len(startDatums), len(endDatums),
-			true /* startIncl */, endPlaceholderOffset,
+			!startIsPrefixEnd /* startIncl */, endPlaceholderOffset,
 		)
 		if err != nil {
 			return "", nil, false, errors.Wrap(err, "rendering span-key query bounds")
@@ -397,6 +407,85 @@ func getPredicateAndQueryArgs(
 	}
 
 	return predicate, queryArgs, true, nil
+}
+
+// decodeSpanBoundary decodes a span boundary key into primary key datums.
+// Range boundaries need not be complete keys: for example, a REGIONAL BY ROW
+// region's span ends at key('us-east1').PrefixEnd(), and list partitions split
+// ranges at key(v).PrefixEnd(). PrefixEnd increments the last byte of a key
+// prefix, which corrupts the encoding of its last value, so such a key does not
+// decode. When the key is the PrefixEnd of a decodable prefix, decodeSpanBoundary
+// returns the prefix's datums and isPrefixEnd=true, and the caller must flip the
+// bound's inclusivity. Otherwise, or if the datums would include a NULL, it
+// returns an error.
+func decodeSpanBoundary(
+	codec keys.SQLCodec,
+	tableDesc catalog.TableDescriptor,
+	priIndex catalog.Index,
+	key roachpb.Key,
+	pkColDirs []catenumpb.IndexColumn_Direction,
+	pkColTypes []*types.T,
+	alloc *tree.DatumAlloc,
+) (_ tree.Datums, isPrefixEnd bool, _ error) {
+	datums, err := decodeSpanKey(codec, key, pkColDirs, pkColTypes, alloc)
+	if err == nil {
+		// A comparison with NULL is never true, so a NULL bound would silently
+		// exclude every row from the check.
+		if slices.Contains(datums, tree.DNull) {
+			return nil, false, errors.AssertionFailedf("span key %s decodes to a NULL primary key value", key)
+		}
+		return datums, false, nil
+	}
+	// PrefixEnd strips trailing 0xff bytes before incrementing, so the prefix
+	// may have ended in some 0xff bytes that the decrement cannot restore. For
+	// example, the INT 255 encodes as f6 ff, and key(255).PrefixEnd() ends in
+	// f7. Try the decremented key followed by up to MaxVarintLen-1 0xff bytes.
+	candidate, ok := encoding.UndoPrefixEnd(key)
+	if !ok {
+		return nil, false, err
+	}
+	for range encoding.MaxVarintLen {
+		if prefixDatums, ok := decodeKeyPrefix(codec, tableDesc, priIndex, candidate, pkColDirs, pkColTypes, alloc); ok {
+			return prefixDatums, true, nil
+		}
+		candidate = append(candidate, 0xff)
+	}
+	return nil, false, errors.Wrapf(err, "span key %s is not the PrefixEnd of a decodable primary key prefix", key)
+}
+
+// decodeKeyPrefix decodes a primary key prefix into datums, reporting false if
+// the prefix does not decode into non-NULL datums that encode back to exactly
+// the same bytes under the table's primary index. The datums replace the key in
+// a SQL predicate, so they must reproduce it: decodeSpanKey checks neither the
+// table and index IDs nor that decoding was lossless; collated strings, for
+// example, decode to their collation key.
+func decodeKeyPrefix(
+	codec keys.SQLCodec,
+	tableDesc catalog.TableDescriptor,
+	priIndex catalog.Index,
+	prefix roachpb.Key,
+	pkColDirs []catenumpb.IndexColumn_Direction,
+	pkColTypes []*types.T,
+	alloc *tree.DatumAlloc,
+) (tree.Datums, bool) {
+	datums, err := decodeSpanKey(codec, prefix, pkColDirs, pkColTypes, alloc)
+	if err != nil || len(datums) == 0 {
+		return nil, false
+	}
+	encoded := codec.IndexPrefix(uint32(tableDesc.GetID()), uint32(priIndex.GetID()))
+	for i, datum := range datums {
+		if datum == tree.DNull {
+			return nil, false
+		}
+		dir := encoding.Ascending
+		if pkColDirs[i] == catenumpb.IndexColumn_DESC {
+			dir = encoding.Descending
+		}
+		if encoded, err = keyside.Encode(encoded, datum, dir); err != nil {
+			return nil, false
+		}
+	}
+	return datums, encoded.Equal(prefix)
 }
 
 // decodeSpanKey decodes a span boundary key into primary key datums. The key is
