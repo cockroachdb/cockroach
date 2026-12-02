@@ -117,6 +117,6 @@ a much shorter window than the previous 48 seconds.
 - Explain the "why" behind changes, not just the "what"
 
 ## Pull Request Guidelines
-- **Create PRs from your personal fork**, not directly on cockroachdb/cockroach
+- **External contributors**: create PRs from your personal fork, not directly on cockroachdb/cockroach. **Cockroach Labs employees**: do not open PRs here or fork this repository; see `CLAUDE.md`.
 - **Single-commit PRs**: PR title should match commit title, PR body should match commit body
 - **Multi-commit PRs**: The body should summarize the end goal that the set of commits achieves and give the reader the context necessary to review the PR commit by commit (for example, the first commits might get refactors out of the way so that the last commit can hook everything up). When there isn't an overarching connection between the commits (maybe the PR groups a few mechanical changes that are not related) it is fine to say that the individual commits speak for themselves.
