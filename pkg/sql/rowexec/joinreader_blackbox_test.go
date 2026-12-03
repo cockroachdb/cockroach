@@ -26,6 +26,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing/tracingpb"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -142,7 +143,13 @@ func TestIndexJoinRowCountAssertion(t *testing.T) {
 			r.Exec(t, "SET vectorize = "+vectorize)
 
 			execinfra.IndexLookupIntegrityAssertionDisabled.Override(ctx, &s.ClusterSettings().SV, false)
-			r.ExpectErr(t, `expected to fetch \d+ rows, found \d+`, query)
+			_, err := sqlDB.Exec(query)
+			var pqErr *pq.Error
+			require.ErrorAs(t, err, &pqErr)
+			require.Regexp(t, fmt.Sprintf(`table %d \(t\) might have a dangling or duplicate index `+
+				`entry \(txn [0-9a-f-]+, read timestamp \S+\): expected to fetch \d+ rows, found \d+`,
+				tableDesc.GetID()), pqErr.Message)
+			require.Contains(t, pqErr.Hint, "run INSPECT TABLE t to check for index corruption")
 
 			execinfra.IndexLookupIntegrityAssertionDisabled.Override(ctx, &s.ClusterSettings().SV, true)
 			startTime := timeutil.Now().UnixNano()

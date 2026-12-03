@@ -1,0 +1,74 @@
+# LogicTest: local local-vec-off
+# knob-opt: allow-unsafe
+
+# Tests for the row-count assertions in index joins, and for the unsafe setting
+# sql.index_lookup_integrity_assertion.unsafe.disabled that turns them off.
+
+statement ok
+CREATE TABLE t (k INT PRIMARY KEY, v INT, w INT, INDEX v_idx (v))
+
+statement ok
+INSERT INTO t VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300)
+
+# Corrupt t by deleting the row k = 2 while v_idx is hidden from the
+# descriptor, which leaves a dangling v_idx entry pointing at the missing
+# primary index row.
+
+let $t_id
+SELECT 't'::REGCLASS::OID::INT
+
+let $t_json
+SELECT crdb_internal.pb_to_json('cockroach.sql.sqlbase.Descriptor', descriptor, false)
+FROM system.descriptor WHERE id = $t_id
+
+statement ok
+SELECT crdb_internal.unsafe_upsert_descriptor(
+  $t_id,
+  crdb_internal.json_to_pb(
+    'cockroach.sql.sqlbase.Descriptor',
+    json_remove_path('$t_json'::JSONB, ARRAY['table', 'indexes'])
+  ),
+  true
+)
+
+statement count 1
+DELETE FROM t WHERE k = 2
+
+statement ok
+SELECT crdb_internal.unsafe_upsert_descriptor(
+  $t_id, crdb_internal.json_to_pb('cockroach.sql.sqlbase.Descriptor', '$t_json'), true
+)
+
+# The index join from v_idx to the primary index finds only 2 of the 3 rows.
+# The DETAIL with the stack trace that follows the hint is not matched.
+statement error pgcode XX000 pq: internal error: table \d+ \(t\) might have a dangling or duplicate index entry \(txn [0-9a-f-]+, read timestamp \d+\.\d+,\d+\): expected to fetch \d+ rows, found \d+\nHINT: You have encountered an unexpected error\.(?s:.*)\n--\nrun INSPECT TABLE t to check for index corruption\nDETAIL: stack trace:
+SELECT k, v, w FROM t@v_idx WHERE v > 0 ORDER BY k
+
+# Disabling the assertion requires the unsafe setting interlock key, which is
+# derived from the session ID and the setting name.
+
+statement error pq: changing cluster setting "sql.index_lookup_integrity_assertion.unsafe.disabled" may cause cluster instability or data corruption
+SET CLUSTER SETTING sql.index_lookup_integrity_assertion.unsafe.disabled = true
+
+let $interlock_key
+SELECT encode(
+  decode(
+    lpad(to_hex(fnv32(session_id || 'sql.index_lookup_integrity_assertion.unsafe.disabled')), 8, '0'),
+    'hex'
+  ),
+  'base64'
+)
+FROM [SHOW session_id]
+
+statement ok
+SET unsafe_setting_interlock_key = '$interlock_key'
+
+statement ok
+SET CLUSTER SETTING sql.index_lookup_integrity_assertion.unsafe.disabled = true
+
+# With the assertion disabled, the query succeeds but silently omits k = 2.
+query III
+SELECT k, v, w FROM t@v_idx WHERE v > 0 ORDER BY k
+----
+1  10  100
+3  30  300
