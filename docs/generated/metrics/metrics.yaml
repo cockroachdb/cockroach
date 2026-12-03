@@ -8300,6 +8300,26 @@ layers:
       aggregation: AVG
       derivative: NON_NEGATIVE_DERIVATIVE
       owner: cockroachlabs/jobs
+    - name: security.tls.handshakes.rpc
+      exported_name: security_tls_handshakes_rpc
+      description: Inbound gRPC and DRPC connections that completed a TLS handshake, by negotiated key exchange group and TLS version
+      y_axis_label: Connections
+      type: COUNTER
+      unit: COUNT
+      aggregation: AVG
+      derivative: NON_NEGATIVE_DERIVATIVE
+      visibility: SUPPORT
+      owner: cockroachlabs/kv
+    - name: security.tls.handshakes.sql
+      exported_name: security_tls_handshakes_sql
+      description: Inbound SQL connections that completed a TLS handshake, by negotiated key exchange group and TLS version
+      y_axis_label: Connections
+      type: COUNTER
+      unit: COUNT
+      aggregation: AVG
+      derivative: NON_NEGATIVE_DERIVATIVE
+      visibility: SUPPORT
+      owner: cockroachlabs/sql-foundations
     - name: server.http.request.duration.nanos
       exported_name: server_http_request_duration_nanos
       description: Duration of an HTTP request in nanoseconds.

@@ -606,7 +606,10 @@ func (cm *CertificateManager) getEmbeddedUIServerTLSConfig(
 	cfg, err := newUIServerTLSConfig(
 		cm.tlsSettings,
 		uiCert.FileContents,
-		uiCert.KeyFileContents)
+		uiCert.KeyFileContents,
+		func(cs tls.ConnectionState) {
+			RecordTLSHandshake(cm.certMetrics.HTTPTLSHandshakes, cs)
+		})
 	if err != nil {
 		return nil, err
 	}

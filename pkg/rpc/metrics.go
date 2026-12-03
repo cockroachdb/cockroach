@@ -14,6 +14,7 @@ import (
 
 	"github.com/VividCortex/ewma"
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
+	"github.com/cockroachdb/cockroach/pkg/security"
 	"github.com/cockroachdb/cockroach/pkg/server/telemetry"
 	"github.com/cockroachdb/cockroach/pkg/settings"
 	"github.com/cockroachdb/cockroach/pkg/settings/cluster"
@@ -227,6 +228,14 @@ over this connection.
 		Unit:        metric.Unit_COUNT,
 		MetricType:  prometheusgo.MetricType_COUNTER,
 	}
+	metaServerTLSHandshakes = metric.Metadata{
+		Name:        "security.tls.handshakes.rpc",
+		Help:        "Inbound gRPC and DRPC connections that completed a TLS handshake, by negotiated key exchange group and TLS version",
+		Measurement: "Connections",
+		Unit:        metric.Unit_COUNT,
+		Visibility:  metric.Metadata_SUPPORT,
+		MetricType:  prometheusgo.MetricType_COUNTER,
+	}
 	metaClientRequestsTotal = metric.Metadata{
 		Name:        "rpc.client.requests.total",
 		Help:        "Total number of RPC requests sent by the client.",
@@ -335,6 +344,7 @@ func newMetrics(locality roachpb.Locality) *Metrics {
 		ConnectionTCPRTT:              aggmetric.NewGauge(metaConnectionTCPRTT, childLabels...),
 		ConnectionTCPRTTVar:           aggmetric.NewGauge(metaConnectionTCPRTTVar, childLabels...),
 		DRPCEnabled:                   metric.NewGauge(metaDRPCEnabled),
+		ServerTLSHandshakes:           security.NewTLSHandshakeCounter(metaServerTLSHandshakes),
 	}
 	m.mu.peerMetrics = make(map[string]peerMetrics)
 	m.mu.localityMetrics = make(map[string]localityMetrics)
@@ -382,6 +392,7 @@ type Metrics struct {
 	ConnectionTCPRTT              *aggmetric.AggGauge
 	ConnectionTCPRTTVar           *aggmetric.AggGauge
 	DRPCEnabled                   *metric.Gauge
+	ServerTLSHandshakes           *metric.CounterVec
 	clientRequestMetrics          *ClientRequestMetrics
 	drpcPoolMetrics               drpcpool.PoolMetrics
 	mu                            struct {

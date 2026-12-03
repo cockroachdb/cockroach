@@ -2323,6 +2323,8 @@ security_certificate_expiration_node: security.certificate_expiration.node
 security_certificate_expiration_node_client: security.certificate_expiration.node_client
 security_certificate_expiration_ui: security.certificate_expiration.ui
 security_certificate_expiration_ui_ca: security.certificate_expiration.ui_ca
+security_tls_handshakes_rpc: security.tls.handshakes.rpc
+security_tls_handshakes_sql: security.tls.handshakes.sql
 server_http_request_duration_nanos: server.http.request.duration.nanos
 server_http_request_duration_nanos_bucket: server.http.request.duration.nanos.bucket
 server_http_request_duration_nanos_count: server.http.request.duration.nanos.count

@@ -16,6 +16,7 @@ go_library(
         "permission_check.go",
         "tls.go",
         "tls_ciphersuites.go",
+        "tls_handshake_metrics.go",
         "tls_key_exchange_groups.go",
         "tls_settings.go",
         "utils.go",

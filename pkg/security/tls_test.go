@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,12 +24,14 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/security"
 	"github.com/cockroachdb/cockroach/pkg/security/certnames"
 	"github.com/cockroachdb/cockroach/pkg/security/username"
+	"github.com/cockroachdb/cockroach/pkg/server"
 	"github.com/cockroachdb/cockroach/pkg/testutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/serverutils"
 	"github.com/cockroachdb/cockroach/pkg/testutils/skip"
 	"github.com/cockroachdb/cockroach/pkg/util/envutil"
 	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
+	"github.com/cockroachdb/cockroach/pkg/util/metric"
 	"github.com/cockroachdb/cockroach/pkg/util/syncutil"
 	"github.com/jackc/pgx/v4"
 	"github.com/stretchr/testify/require"
@@ -226,6 +229,20 @@ func TestTLSCipherRestrict(t *testing.T) {
 			// Reset at end of subtest, to avoid global state pollution.
 			defer func() {
 				_ = security.SetTLSCipherSuitesConfigured([]string{})
+			}()
+
+			// Each listener counts the handshakes the allowlist accepts and none
+			// that it rejects.
+			totalsBeforeClients := tlsHandshakeTotals(t, s)
+			defer func() {
+				totalsAfterClients := tlsHandshakeTotals(t, s)
+				for name, before := range totalsBeforeClients {
+					if tt.wantErr {
+						require.Equal(t, before, totalsAfterClients[name], name)
+					} else {
+						require.Greater(t, totalsAfterClients[name], before, name)
+					}
+				}
 			}()
 
 			// setup for db console tests
@@ -718,4 +735,188 @@ func TestServerCurveNegotiation(t *testing.T) {
 		require.ErrorContains(t, err, "tls: handshake failure",
 			"expected TLS handshake failure when client and server have no common curves")
 	})
+}
+
+// Names of the inbound TLS handshake counters, one per listener.
+const (
+	sqlHandshakesMetric  = "security.tls.handshakes.sql"
+	rpcHandshakesMetric  = "security.tls.handshakes.rpc"
+	httpHandshakesMetric = "security.tls.handshakes.http"
+)
+
+var handshakeMetricNames = []string{sqlHandshakesMetric, rpcHandshakesMetric, httpHandshakesMetric}
+
+// tlsHandshakeCounters returns the inbound TLS handshake counters registered
+// in the storage layer's application registry, keyed by metric name.
+func tlsHandshakeCounters(
+	t *testing.T, s serverutils.TestServerInterface,
+) map[string]*metric.CounterVec {
+	counters := make(map[string]*metric.CounterVec)
+	s.StorageLayer().MetricsRecorder().AppRegistry().Each(func(name string, val any) {
+		if cv, ok := val.(*metric.CounterVec); ok && slices.Contains(handshakeMetricNames, name) {
+			counters[name] = cv
+		}
+	})
+	for _, name := range handshakeMetricNames {
+		require.Contains(t, counters, name)
+	}
+	return counters
+}
+
+// tlsHandshakeTotals returns, for each inbound TLS handshake counter, its sum
+// over all labels and over the storage and application layers. The listeners
+// that the application layer's clients dial may belong to either layer: with a
+// shared-process virtual cluster, for example, the storage layer terminates SQL
+// and HTTP connections but the virtual cluster's own RPC server terminates RPC
+// connections.
+func tlsHandshakeTotals(t *testing.T, s serverutils.TestServerInterface) map[string]float64 {
+	totals := make(map[string]float64)
+	seen := make(map[*metric.CounterVec]bool)
+	for _, reg := range []*metric.Registry{
+		s.StorageLayer().MetricsRecorder().AppRegistry(),
+		s.ApplicationLayer().SQLServerInternal().(*server.SQLServer).MetricsRegistry(),
+	} {
+		reg.Each(func(name string, val any) {
+			cv, ok := val.(*metric.CounterVec)
+			if !ok || !slices.Contains(handshakeMetricNames, name) || seen[cv] {
+				return
+			}
+			seen[cv] = true
+			totals[name] += totalHandshakes(cv)
+		})
+	}
+	for _, name := range handshakeMetricNames {
+		require.Contains(t, totals, name)
+	}
+	return totals
+}
+
+// totalHandshakes sums cv over all its label combinations.
+func totalHandshakes(cv *metric.CounterVec) (total float64) {
+	for _, m := range cv.ToPrometheusMetrics() {
+		total += m.Counter.GetValue()
+	}
+	return total
+}
+
+func handshakeLabels(group tls.CurveID, version uint16) map[string]string {
+	return map[string]string{
+		security.LabelTLSKeyExchangeGroup: security.TLSKeyExchangeGroupName(group),
+		security.LabelTLSVersion:          tls.VersionName(version),
+	}
+}
+
+// TestTLSHandshakeKeyExchangeMetrics verifies that the SQL, RPC and HTTP
+// listeners count each completed handshake under the key exchange group and
+// TLS version it negotiated.
+func TestTLSHandshakeKeyExchangeMetrics(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	if fips140.Enabled() {
+		skip.IgnoreLint(t, "ML-KEM (X25519MLKEM768) is not FIPS-approved")
+	}
+
+	for _, tc := range []struct {
+		name       string
+		drpcOption base.DefaultTestDRPCOption
+	}{
+		{name: "grpc", drpcOption: base.TestDRPCDisabled},
+		{name: "drpc", drpcOption: base.TestDRPCEnabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testTLSHandshakeKeyExchangeMetrics(t, tc.drpcOption)
+		})
+	}
+}
+
+func testTLSHandshakeKeyExchangeMetrics(t *testing.T, drpcOption base.DefaultTestDRPCOption) {
+	// The server offers a hybrid post-quantum group and a classical one, so each
+	// client below gets the group it offers. The override also applies to the
+	// in-process RPC client.
+	defer testutils.TestingHook(
+		&security.CurvePreferencesOverride, []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256},
+	)()
+
+	ctx := context.Background()
+	srv := serverutils.StartServerOnly(t, base.TestServerArgs{DefaultDRPCOption: drpcOption})
+	defer srv.Stopper().Stop(ctx)
+	// The listeners, and the registry holding their counters, belong to the
+	// system layer.
+	s := srv.SystemLayer()
+	counters := tlsHandshakeCounters(t, srv)
+
+	pgURL, cleanup := s.PGUrl(t, serverutils.User(username.RootUser), serverutils.ClientCerts(true))
+	defer cleanup()
+	for _, tc := range []struct {
+		name            string
+		clientCurve     tls.CurveID
+		maxVersion      uint16
+		expectedVersion uint16
+	}{
+		{name: "classical group", clientCurve: tls.CurveP256, expectedVersion: tls.VersionTLS13},
+		{name: "hybrid post-quantum group", clientCurve: tls.X25519MLKEM768, expectedVersion: tls.VersionTLS13},
+		{name: "TLS 1.2", clientCurve: tls.CurveP256, maxVersion: tls.VersionTLS12, expectedVersion: tls.VersionTLS12},
+	} {
+		t.Run("sql/"+tc.name, func(t *testing.T) {
+			cfg, err := pgx.ParseConfig(pgURL.String())
+			require.NoError(t, err)
+			tlsConfigs := []*tls.Config{cfg.TLSConfig}
+			for _, fb := range cfg.Fallbacks {
+				tlsConfigs = append(tlsConfigs, fb.TLSConfig)
+			}
+			for _, c := range tlsConfigs {
+				if c != nil {
+					c.CurvePreferences = []tls.CurveID{tc.clientCurve}
+					c.MaxVersion = tc.maxVersion
+				}
+			}
+			conn, err := pgx.ConnectConfig(ctx, cfg)
+			require.NoError(t, err)
+			require.NoError(t, conn.Close(ctx))
+
+			// No other SQL client connects to the server over TLS, so each label
+			// combination counts exactly this connection.
+			require.Equal(t, int64(1),
+				counters[sqlHandshakesMetric].Count(handshakeLabels(tc.clientCurve, tc.expectedVersion)))
+		})
+	}
+
+	t.Run("rpc", func(t *testing.T) {
+		labels := handshakeLabels(tls.X25519MLKEM768, tls.VersionTLS13)
+		before := counters[rpcHandshakesMetric].Count(labels)
+		_, err := s.RPCClientConnE(username.RootUserName())
+		require.NoError(t, err)
+		// The server's own RPC connections are counted too, so only an increase
+		// is asserted.
+		require.Greater(t, counters[rpcHandshakesMetric].Count(labels), before)
+	})
+
+	t.Run("http", func(t *testing.T) {
+		httpClient, transport, err := s.GetUnauthenticatedHTTPClientWithTransport()
+		require.NoError(t, err)
+		defer httpClient.CloseIdleConnections()
+		// Force a new handshake rather than reusing a pooled connection.
+		httpClient.CloseIdleConnections()
+		transport.DisableKeepAlives = true
+		transport.TLSClientConfig.CurvePreferences = []tls.CurveID{tls.CurveP256}
+
+		resp, err := httpClient.Get(s.AdminURL().String() + "/_status/vars")
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.GreaterOrEqual(t,
+			counters[httpHandshakesMetric].Count(handshakeLabels(tls.CurveP256, tls.VersionTLS13)), int64(1))
+	})
+
+	// Every recorded handshake, including the server's own RPC connections, must
+	// have completed: an incomplete one would be labeled with no group and a
+	// zero version.
+	for name, cv := range counters {
+		for _, m := range cv.ToPrometheusMetrics() {
+			labels := metric.PromLabelsToMap(m.Label)
+			require.Contains(t, []string{"TLS 1.2", "TLS 1.3"}, labels[security.LabelTLSVersion], "%s: %v", name, labels)
+			require.NotEqual(t, "none", labels[security.LabelTLSKeyExchangeGroup], "%s: %v", name, labels)
+		}
+	}
 }

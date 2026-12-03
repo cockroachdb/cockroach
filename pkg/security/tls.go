@@ -64,7 +64,16 @@ func newServerTLSConfig(
 // It needs:
 // - the server certificate (should be signed by the CA used by HTTP clients to the admin UI)
 // - the private key for the certificate
-func newUIServerTLSConfig(settings TLSSettings, certPEM, keyPEM []byte) (*tls.Config, error) {
+//
+// onVerified, if non-nil, is called with the state of every handshake that
+// passes the cipher-suite allowlist check. It runs from VerifyConnection,
+// which fires before the server reads the client's Finished, so the client may
+// still abort the handshake. With TLS 1.3 it also fires without waiting for the
+// client to check the server certificate, so it includes clients that reject
+// that certificate.
+func newUIServerTLSConfig(
+	settings TLSSettings, certPEM, keyPEM []byte, onVerified func(tls.ConnectionState),
+) (*tls.Config, error) {
 	cfg, err := newBaseTLSConfigWithCertificate(settings, certPEM, keyPEM, nil)
 	if err != nil {
 		return nil, err
@@ -85,7 +94,13 @@ func newUIServerTLSConfig(settings TLSSettings, certPEM, keyPEM []byte) (*tls.Co
 	// check hookable in tests and picks up allowlist changes made after this
 	// config is built and cached.
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
-		return VerifyTLSCipherAllowed(cs)
+		if err := VerifyTLSCipherAllowed(cs); err != nil {
+			return err
+		}
+		if onVerified != nil {
+			onVerified(cs)
+		}
+		return nil
 	}
 
 	// Should we disable session resumption? This may break forward secrecy.

@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 
 	"github.com/cockroachdb/cockroach/pkg/rpc"
@@ -53,7 +54,13 @@ func newDRPCServer(
 			}),
 		rpc.WithTLSConfig(tlsCfg),
 		rpc.WithTLSCipherRestrict(func(conn net.Conn) error {
-			return security.TLSCipherRestrict(conn)
+			if err := security.TLSCipherRestrict(conn); err != nil {
+				return err
+			}
+			if tlsConn, ok := conn.(*tls.Conn); ok {
+				security.RecordTLSHandshake(rpcCtx.Metrics().ServerTLSHandshakes, tlsConn.ConnectionState())
+			}
+			return nil
 		}),
 		rpc.WithDRPCMetricsUnaryServerInterceptor(
 			rpc.NewDRPCUnaryServerRequestMetricsInterceptor(serverRequestMetrics,

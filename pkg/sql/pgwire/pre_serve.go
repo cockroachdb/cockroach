@@ -69,6 +69,13 @@ var (
 		Measurement: "Memory",
 		Unit:        metric.Unit_BYTES,
 	}
+	MetaPreServeTLSHandshakes = metric.Metadata{
+		Name:        "security.tls.handshakes.sql",
+		Help:        "Inbound SQL connections that completed a TLS handshake, by negotiated key exchange group and TLS version",
+		Measurement: "Connections",
+		Unit:        metric.Unit_COUNT,
+		Visibility:  metric.Metadata_SUPPORT,
+	}
 )
 
 // PreServeConnHandler implements the early initialization of an incoming
@@ -188,6 +195,7 @@ type tenantIndependentMetrics struct {
 	PreServeNewConns      *metric.Counter
 	PreServeMaxBytes      metric.IHistogram
 	PreServeCurBytes      *metric.Gauge
+	PreServeTLSHandshakes *metric.CounterVec
 }
 
 func makeTenantIndependentMetrics(histogramWindow time.Duration) tenantIndependentMetrics {
@@ -202,7 +210,8 @@ func makeTenantIndependentMetrics(histogramWindow time.Duration) tenantIndepende
 			BucketConfig: metric.MemoryUsage64MBBuckets,
 			Mode:         metric.HistogramModePrometheus,
 		}),
-		PreServeCurBytes: metric.NewGauge(MetaPreServeCurBytes),
+		PreServeCurBytes:      metric.NewGauge(MetaPreServeCurBytes),
+		PreServeTLSHandshakes: security.NewTLSHandshakeCounter(MetaPreServeTLSHandshakes),
 	}
 }
 
@@ -394,6 +403,11 @@ func (s *PreServeConnHandler) PreServe(
 	}
 	if clientErr != nil {
 		return conn, st, s.sendErr(ctx, s.st, conn, clientErr)
+	}
+	// maybeUpgradeToSecureConn read the startup message over the TLS connection,
+	// so the handshake has completed whether or not TLSCipherRestrict drove it.
+	if tlsConn, ok := conn.(*tls.Conn); ok {
+		security.RecordTLSHandshake(s.tenantIndependentMetrics.PreServeTLSHandshakes, tlsConn.ConnectionState())
 	}
 
 	// What does the client want to do?

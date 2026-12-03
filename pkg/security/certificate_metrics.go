@@ -45,6 +45,12 @@ type Metrics struct {
 	NodeTTL       *metric.FunctionalGauge
 	NodeClientTTL *metric.FunctionalGauge
 	ClientTTL     *aggmetric.AggFunctionalGauge
+
+	// HTTPTLSHandshakes counts inbound HTTP TLS handshakes with the UI server
+	// config, by negotiated key exchange group and TLS version. It includes
+	// handshakes the client aborts after the server's verification; see
+	// newUIServerTLSConfig.
+	HTTPTLSHandshakes *metric.CounterVec
 }
 
 var _ metric.Struct = (*Metrics)(nil)
@@ -217,6 +223,14 @@ var (
 		LabeledName:  "security.certificate.ttl",
 		StaticLabels: metric.MakeLabelPairs(metric.LabelCertificateType, "client-tenant"),
 	}
+
+	metaHTTPTLSHandshakes = metric.Metadata{
+		Name:        "security.tls.handshakes.http",
+		Help:        "Inbound HTTP connections by negotiated TLS key exchange group and TLS version. Counted before the client's final handshake message, so unlike the SQL and RPC counters it includes clients that then abort the handshake. With TLS 1.3, these include clients that do not trust the server certificate",
+		Measurement: "Connections",
+		Unit:        metric.Unit_COUNT,
+		Visibility:  metric.Metadata_SUPPORT,
+	}
 )
 
 // certClosure defines a way to expose a certificate to the below metric types.
@@ -286,5 +300,7 @@ func createMetrics(cm *CertificateManager) *Metrics {
 		ClientCATTL:   ttlGauge(metaClientCATTL, cm.ClientCACert, ts),
 		NodeTTL:       ttlGauge(metaNodeTTL, cm.NodeCert, ts),
 		NodeClientTTL: ttlGauge(metaNodeClientTTL, cm.NodeClientCert, ts),
+
+		HTTPTLSHandshakes: NewTLSHandshakeCounter(metaHTTPTLSHandshakes),
 	}
 }

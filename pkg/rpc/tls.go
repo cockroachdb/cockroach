@@ -24,6 +24,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/security/certnames"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/cockroachdb/cockroach/pkg/util/log/severity"
+	"github.com/cockroachdb/cockroach/pkg/util/metric"
 	"github.com/cockroachdb/errors"
 	"google.golang.org/grpc/credentials"
 )
@@ -333,6 +334,9 @@ func certAddrs(cert *x509.Certificate) string {
 // ciphers used.
 type tlsCipherRestrictCred struct {
 	credentials.TransportCredentials
+	// handshakes, if non-nil, counts the server handshakes that pass
+	// TLSCipherRestrict.
+	handshakes *metric.CounterVec
 }
 
 // ServerHandshake performs TLS handshake for the connection
@@ -348,13 +352,19 @@ func (cred *tlsCipherRestrictCred) ServerHandshake(
 			_ = c.Close()
 			return nil, nil, err
 		}
+		if ti, ok := authInfo.(credentials.TLSInfo); ok && cred.handshakes != nil {
+			security.RecordTLSHandshake(cred.handshakes, ti.State)
+		}
 	}
 	return
 }
 
 // newTLSCipherRestrictCred initializes a new tlsCipherRestrictCred credentials
-func newTLSCipherRestrictCred(config *tls.Config) *tlsCipherRestrictCred {
+func newTLSCipherRestrictCred(
+	config *tls.Config, handshakes *metric.CounterVec,
+) *tlsCipherRestrictCred {
 	return &tlsCipherRestrictCred{
 		TransportCredentials: credentials.NewTLS(config),
+		handshakes:           handshakes,
 	}
 }
