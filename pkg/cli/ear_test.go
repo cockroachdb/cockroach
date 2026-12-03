@@ -118,9 +118,12 @@ func TestList(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 
-	// Generate a new encryption key to use.
+	// Generate a new encryption key to use. The size is pinned rather than left
+	// to the --size default: the golden file records the key type, and the size
+	// decides how many bytes the key file draws from the seeded PRNG, which
+	// fixes every later key ID and nonce.
 	keyPath := filepath.Join(dir, "aes.key")
-	err := genEncryptionKeyCmd.RunE(nil, []string{keyPath})
+	err := genEncryptionKey(keyPath, 128, false /* overwriteKey */, 1 /* keyVersion */)
 	require.NoError(t, err)
 
 	// Spin up a new encrypted store.
