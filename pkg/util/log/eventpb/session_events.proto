@@ -71,6 +71,10 @@ message CommonSessionDetails {
 message ClientConnectionStart {
   CommonEventDetails common = 1 [(gogoproto.nullable) = false, (gogoproto.jsontag) = "", (gogoproto.embed) = true];
   CommonConnectionDetails conn = 2 [(gogoproto.nullable) = false, (gogoproto.jsontag) = "", (gogoproto.embed) = true];
+  // The TLS key exchange group negotiated for the connection (e.g.
+  // X25519MLKEM768), or "none" when the TLS handshake used RSA key transport.
+  // Empty when the connection does not use TLS.
+  string tls_key_exchange_group = 3 [(gogoproto.customname) = "TLSKeyExchangeGroup", (gogoproto.jsontag) = ",omitempty", (gogoproto.moretags) = "redact:\"nonsensitive\""];
 }
 
 // ClientConnectionEnd is reported when a client connection

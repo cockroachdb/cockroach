@@ -7,6 +7,7 @@ package pgwire_test
 
 import (
 	"context"
+	"crypto/tls"
 	gosql "database/sql"
 	"encoding/json"
 	"fmt"
@@ -429,6 +430,11 @@ func hbaRunTest(t *testing.T, insecure bool) {
 								if _, ok := info["Duration"]; ok {
 									info["Duration"] = "NNN"
 								}
+								// The negotiated group depends on the Go toolchain's default
+								// curve preferences, so only its presence is asserted.
+								if _, ok := info["TLSKeyExchangeGroup"]; ok {
+									info["TLSKeyExchangeGroup"] = "XXX"
+								}
 								msg, err := json.Marshal(info)
 								if err != nil {
 									t.Fatal(err)
@@ -850,6 +856,75 @@ func TestClientAddrOverride(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestConnLogTLSKeyExchangeGroup checks that the client_connection_start event
+// names the key exchange group the connection's TLS handshake negotiated.
+func TestConnLogTLSKeyExchangeGroup(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	sc := log.ScopeWithoutShowLogs(t)
+	defer sc.Close(t)
+
+	ctx := context.Background()
+	srv := serverutils.StartServerOnly(t, base.TestServerArgs{})
+	defer srv.Stopper().Stop(ctx)
+	s := srv.ApplicationLayer()
+
+	// The cluster setting propagates asynchronously; enable logging directly.
+	s.PGServer().(*pgwire.Server).TestingEnableConnLogging()
+
+	pgURL, cleanup := s.PGUrl(t, serverutils.User(username.RootUser), serverutils.ClientCerts(true))
+	defer cleanup()
+	cfg, err := pgx.ParseConfig(pgURL.String())
+	require.NoError(t, err)
+	require.NotNil(t, cfg.TLSConfig)
+	cfg.TLSConfig.CurvePreferences = []tls.CurveID{tls.CurveP256}
+	for _, fb := range cfg.Fallbacks {
+		if fb.TLSConfig != nil {
+			fb.TLSConfig.CurvePreferences = []tls.CurveID{tls.CurveP256}
+		}
+	}
+
+	testStartTime := timeutil.Now()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	require.Equal(t, tls.CurveP256, conn.PgConn().Conn().(*tls.Conn).ConnectionState().CurveID)
+
+	connStartRe := regexp.MustCompile(`"EventType":"client_connection_start"`)
+	testutils.SucceedsSoon(t, func() error {
+		log.FlushFiles()
+		entries, err := log.FetchEntriesFromFiles(testStartTime.UnixNano(), math.MaxInt64, 10000,
+			connStartRe, log.WithMarkedSensitiveData)
+		if err != nil {
+			return err
+		}
+		// Entries are delivered newest first. Skip unstructured entries, such as
+		// SucceedsSoon's own log line quoting a previous attempt's error.
+		idx := -1
+		for i := range entries {
+			if entries[i].StructuredEnd != 0 {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return errors.New("no client_connection_start entry yet")
+		}
+		entry := entries[idx]
+		jsonPayload := []byte(entry.Message)
+		if entry.Redactable {
+			jsonPayload = redact.RedactableBytes(jsonPayload).StripMarkers()
+		}
+		var info map[string]any
+		if err := json.Unmarshal(jsonPayload, &info); err != nil {
+			return errors.Wrapf(err, "unable to decode json: %q", jsonPayload)
+		}
+		if got := info["TLSKeyExchangeGroup"]; got != "CurveP256" {
+			return errors.Newf("expected TLSKeyExchangeGroup CurveP256, got %v in %s", got, jsonPayload)
+		}
+		return nil
+	})
 }
 
 // TestSSLSessionVar checks that the read-only SSL session variable correctly

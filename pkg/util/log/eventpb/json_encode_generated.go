@@ -1437,6 +1437,16 @@ func (m *ClientConnectionStart) AppendJSONFields(printComma bool, b redact.Redac
 
 	printComma, b = m.CommonConnectionDetails.AppendJSONFields(printComma, b)
 
+	if m.TLSKeyExchangeGroup != "" {
+		if printComma {
+			b = append(b, ',')
+		}
+		printComma = true
+		b = append(b, "\"TLSKeyExchangeGroup\":\""...)
+		b = redact.RedactableBytes(jsonbytes.EncodeString([]byte(b), string(m.TLSKeyExchangeGroup)))
+		b = append(b, '"')
+	}
+
 	return printComma, b
 }
 

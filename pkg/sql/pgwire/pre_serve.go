@@ -320,6 +320,11 @@ type PreServeStatus struct {
 
 	// clientParameters is the set of client-provided status parameters.
 	clientParameters tenantIndependentClientParameters
+
+	// tlsKeyExchangeGroup names the key exchange group the TLS handshake
+	// negotiated, as security.TLSKeyExchangeGroupName returns it. Empty when the
+	// connection does not use TLS.
+	tlsKeyExchangeGroup string
 }
 
 // GetTenantName retrieves the selected tenant name.
@@ -407,7 +412,9 @@ func (s *PreServeConnHandler) PreServe(
 	// maybeUpgradeToSecureConn read the startup message over the TLS connection,
 	// so the handshake has completed whether or not TLSCipherRestrict drove it.
 	if tlsConn, ok := conn.(*tls.Conn); ok {
-		security.RecordTLSHandshake(s.tenantIndependentMetrics.PreServeTLSHandshakes, tlsConn.ConnectionState())
+		cs := tlsConn.ConnectionState()
+		security.RecordTLSHandshake(s.tenantIndependentMetrics.PreServeTLSHandshakes, cs)
+		st.tlsKeyExchangeGroup = security.TLSKeyExchangeGroupName(cs.CurveID)
 	}
 
 	// What does the client want to do?

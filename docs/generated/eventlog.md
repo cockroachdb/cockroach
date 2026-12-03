@@ -2982,6 +2982,9 @@ Events of this type are only emitted when the cluster setting
 `server.auth_log.sql_connections.enabled` is set.
 
 
+| Field | Description | Sensitive |
+|--|--|--|
+| `TLSKeyExchangeGroup` | The TLS key exchange group negotiated for the connection (e.g. X25519MLKEM768), or "none" when the TLS handshake used RSA key transport. Empty when the connection does not use TLS. | no |
 
 
 #### Common fields

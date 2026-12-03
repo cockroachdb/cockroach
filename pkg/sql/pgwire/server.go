@@ -980,6 +980,7 @@ func (s *Server) ServeConn(
 		ev := &eventpb.ClientConnectionStart{
 			CommonEventDetails:      logpb.CommonEventDetails{Timestamp: connStart.UnixNano()},
 			CommonConnectionDetails: connDetails,
+			TLSKeyExchangeGroup:     preServeStatus.tlsKeyExchangeGroup,
 		}
 		log.StructuredEvent(ctx, severity.INFO, ev)
 	}
