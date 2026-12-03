@@ -22,6 +22,15 @@ var aesSizeFlag int
 var overwriteKeyFlag bool
 var keyVersionFlag int
 
+// setGenEncryptionContextDefaults sets the defaults of the `gen
+// encryption-key` flags. This function is called by initCLIDefaults() and thus
+// re-called in every test that exercises command-line parsing.
+func setGenEncryptionContextDefaults() {
+	aesSizeFlag = 256
+	overwriteKeyFlag = false
+	keyVersionFlag = 1
+}
+
 func genEncryptionKey(
 	encryptionKeyPath string, aesSize int, overwriteKey bool, keyVersion int,
 ) error {
@@ -131,10 +140,13 @@ The resulting key file will be 32 bytes (random key ID) + key_size in bytes.
 }
 
 func init() {
-	genEncryptionKeyCmd.PersistentFlags().IntVarP(&aesSizeFlag, "size", "s", 128,
-		"AES key size for encryption at rest (one of: 128, 192, 256)")
-	genEncryptionKeyCmd.PersistentFlags().BoolVar(&overwriteKeyFlag, "overwrite", false,
+	// Register each flag with its variable's current value as the default, so
+	// setGenEncryptionContextDefaults is the only place the defaults live.
+	setGenEncryptionContextDefaults()
+	genEncryptionKeyCmd.PersistentFlags().IntVarP(&aesSizeFlag, "size", "s", aesSizeFlag,
+		"AES key size in bits for encryption at rest (one of: 128, 192, 256)")
+	genEncryptionKeyCmd.PersistentFlags().BoolVar(&overwriteKeyFlag, "overwrite", overwriteKeyFlag,
 		"Overwrite key if it exists")
-	genEncryptionKeyCmd.PersistentFlags().IntVar(&keyVersionFlag, "version", 1,
+	genEncryptionKeyCmd.PersistentFlags().IntVar(&keyVersionFlag, "version", keyVersionFlag,
 		"Encryption format version (1 or 2)")
 }

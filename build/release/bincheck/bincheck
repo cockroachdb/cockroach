@@ -59,11 +59,11 @@ rm -f "$urlfile"
 
 # Generate encryption key.
 echo "Generating encryption key:"
-"$cockroach" gen encryption-key aes-128.key
+"$cockroach" gen encryption-key store.key
 echo ""
 
 # Start node with encryption enabled.
-"$cockroach" start-single-node --listen-addr 127.0.0.1:26257 --insecure --listening-url-file="$urlfile" --enterprise-encryption=path=cockroach-data,key=aes-128.key,old-key=plain --pid-file="$pidfile" &
+"$cockroach" start-single-node --listen-addr 127.0.0.1:26257 --insecure --listening-url-file="$urlfile" --enterprise-encryption=path=cockroach-data,key=store.key,old-key=plain --pid-file="$pidfile" &
 
 trap "kill -9 $! || true" EXIT
 for i in {0..8}

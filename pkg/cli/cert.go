@@ -20,7 +20,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const defaultKeySize = 2048
+// defaultKeySize is the RSA key size, in bits, that `cockroach cert` and
+// `cockroach mt cert` use when --key-size is not given. `cockroach demo` always
+// uses it for the certificates it generates.
+const defaultKeySize = 3072
 
 // We use 366 days on certificate lifetimes to at least match X years,
 // otherwise leap years risk putting us just under.

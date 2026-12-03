@@ -850,7 +850,7 @@ Note: that --external-io-disable-http or --external-io-disable-implicit-credenti
 	// certificate generation functions.
 	KeySize = FlagInfo{
 		Name:        "key-size",
-		Description: `Key size in bits for CA/Node/Client certificates.`,
+		Description: `Key size in bits for RSA CA/Node/Client certificates.`,
 	}
 
 	CertificateLifetime = FlagInfo{
@@ -2183,7 +2183,7 @@ Valid fields:
 </PRE>
 example:
 <PRE>
-  --enterprise-encryption=path=cockroach-data,key=/keys/aes-128.key,old-key=plain</PRE>
+  --enterprise-encryption=path=cockroach-data,key=/keys/store.key,old-key=plain</PRE>
 `,
 	}
 )

@@ -79,3 +79,38 @@ func TestGenEncryptionKey(t *testing.T) {
 		}
 	}
 }
+
+// TestGenEncryptionKeyDefaultSize checks the key size `cockroach gen
+// encryption-key` uses when --size is not given. The interactive test
+// (test_encryption.tcl) always passes -s, so this is the only coverage
+// of the default.
+func TestGenEncryptionKeyDefaultSize(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	c := NewCLITest(TestCLIParams{T: t, NoServer: true})
+	defer c.Cleanup()
+
+	// Run with non-default flags first: the run below must not inherit them.
+	dir := t.TempDir()
+	out, err := c.RunWithCaptureArgs([]string{
+		"gen", "encryption-key", "-s", "128", "--version=2", filepath.Join(dir, "other.key"),
+	})
+	require.NoError(t, err)
+	require.Contains(t, out, "successfully created AES-128 key")
+
+	keyPath := filepath.Join(dir, "default.key")
+	out, err = c.RunWithCaptureArgs([]string{"gen", "encryption-key", keyPath})
+	require.NoError(t, err)
+	require.Contains(t, out, "successfully created AES-256 key")
+
+	// A version-1 key file is the 32-byte key ID followed by the raw key,
+	// so an AES-256 key makes a 64-byte file.
+	info, err := os.Stat(keyPath)
+	require.NoError(t, err)
+	require.EqualValues(t, 64, info.Size())
+
+	key, err := fs.LoadKeyFromFile(vfs.Default, keyPath)
+	require.NoError(t, err)
+	require.Equal(t, enginepb.EncryptionType_AES256_CTR, key.Info.EncryptionType)
+}

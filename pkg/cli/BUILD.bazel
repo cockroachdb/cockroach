@@ -464,6 +464,7 @@ go_test(
         "//pkg/kv/kvserver/loqrecovery",
         "//pkg/kv/kvserver/loqrecovery/loqrecoverypb",
         "//pkg/roachpb",
+        "//pkg/security",
         "//pkg/security/clientsecopts",
         "//pkg/security/securityassets",
         "//pkg/security/securitytest",

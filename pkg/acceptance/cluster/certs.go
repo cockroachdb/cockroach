@@ -69,7 +69,7 @@ func GenerateCerts(ctx context.Context) func() {
 		keyLen, 48*time.Hour, false, username.TestUserName(), userScopes,
 		nil /* tenantNames */, true /* generate pk8 key */))
 
-	// Certs for starting a cockroach server. Key size is from cli/cert.go:defaultKeySize.
+	// Certs for starting a cockroach server.
 	maybePanic(security.CreateNodePair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
 		keyLen, 48*time.Hour, false, []string{"localhost", "cockroach"}))

@@ -63,6 +63,7 @@ func initCLIDefaults() {
 	setAuthContextDefaults()
 	setUserfileContextDefaults()
 	setCertContextDefaults()
+	setGenEncryptionContextDefaults()
 	setDebugRecoverContextDefaults()
 	setDebugSendKVBatchContextDefaults()
 
