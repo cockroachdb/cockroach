@@ -19,6 +19,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/settings"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/descpb"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/descs"
+	"github.com/cockroachdb/cockroach/pkg/sql/catalog/fetchpb"
 	"github.com/cockroachdb/cockroach/pkg/sql/colexec/colexecspan"
 	"github.com/cockroachdb/cockroach/pkg/sql/colexecerror"
 	"github.com/cockroachdb/cockroach/pkg/sql/colexecop"
@@ -112,6 +113,9 @@ type ColIndexJoin struct {
 	flowCtx     *execinfra.FlowCtx
 	processorID int32
 	cf          *cFetcher
+	// fetchSpec describes the index the index joiner looks up rows in. It is
+	// owned by the flow's processor spec.
+	fetchSpec *fetchpb.IndexFetchSpec
 	// txn is the transaction used by the index joiner.
 	txn *kv.Txn
 
@@ -259,6 +263,15 @@ func (s *ColIndexJoin) Next() coldata.Batch {
 				s.spanAssembler.AccountForSpans()
 				s.state = indexJoinConstructingSpans
 				if err := s.assertScanRowCounts(); err != nil {
+					err = errors.Wrapf(err,
+						"table %d (%s) might have a dangling or duplicate index entry "+
+							"(txn %s, read timestamp %s)",
+						s.fetchSpec.TableID, s.fetchSpec.TableName, s.txn.ID(), s.txn.ReadTimestamp(),
+					)
+					err = errors.WithHintf(err,
+						"run INSPECT TABLE %s to check for index corruption",
+						tree.NameString(s.fetchSpec.TableName),
+					)
 					if !execinfra.IndexLookupIntegrityAssertionDisabled.Get(&s.flowCtx.Cfg.Settings.SV) {
 						colexecerror.InternalError(err)
 					}
@@ -673,6 +686,7 @@ func NewColIndexJoin(
 		flowCtx:           flowCtx,
 		processorID:       processorID,
 		cf:                fetcher,
+		fetchSpec:         &spec.FetchSpec,
 		spanAssembler:     spanAssembler,
 		ResultTypes:       tableArgs.typs,
 		maintainOrdering:  spec.MaintainOrdering,

@@ -936,6 +936,13 @@ func (jr *joinReader) readInput() (
 
 	// Assert that the correct number of rows were fetched in the last batch.
 	if err := jr.assertBatchRowCounts(); err != nil {
+		err = errors.Wrapf(err,
+			"table %d (%s) might have a dangling or duplicate index entry (txn %s, read timestamp %s)",
+			jr.fetchSpec.TableID, jr.fetchSpec.TableName, jr.txn.ID(), jr.txn.ReadTimestamp(),
+		)
+		err = errors.WithHintf(err,
+			"run INSPECT TABLE %s to check for index corruption", tree.NameString(jr.fetchSpec.TableName),
+		)
 		if !execinfra.IndexLookupIntegrityAssertionDisabled.Get(&jr.FlowCtx.Cfg.Settings.SV) {
 			jr.MoveToDraining(err)
 			return jrStateUnknown, nil, jr.DrainHelper()

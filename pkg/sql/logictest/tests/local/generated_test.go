@@ -1137,6 +1137,13 @@ func TestLogic_index_join(
 	runLogicTest(t, "index_join")
 }
 
+func TestLogic_index_lookup_integrity_assertion(
+	t *testing.T,
+) {
+	defer leaktest.AfterTest(t)()
+	runLogicTest(t, "index_lookup_integrity_assertion")
+}
+
 func TestLogic_index_recommendations(
 	t *testing.T,
 ) {
