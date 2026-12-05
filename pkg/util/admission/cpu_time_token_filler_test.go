@@ -217,6 +217,27 @@ func TestCPUTimeTokenAllocator(t *testing.T) {
 	})
 }
 
+func TestCPUTimeUtilSettingsRejectNonFiniteValues(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+
+	testCases := []struct {
+		name     string
+		validate func(float64) error
+		valid    float64
+	}{
+		{name: "target_util", validate: KVCPUTimeUtilGoal.Validate, valid: 0.8},
+		{name: "burst_delta", validate: KVCPUTimeUtilBurstDelta.Validate, valid: 0.05},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+				require.ErrorContains(t, tc.validate(value), "non-finite")
+			}
+			require.NoError(t, tc.validate(tc.valid))
+		})
+	}
+}
+
 func TestCPUTimeTokenLinearModel(t *testing.T) {
 	defer leaktest.AfterTest(t)()
 	defer log.Scope(t).Close(t)
