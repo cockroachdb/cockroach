@@ -20,6 +20,13 @@ import (
 	"github.com/cockroachdb/redact"
 )
 
+var validateFiniteCPUUtil = settings.WithValidateFloat(func(v float64) error {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return errors.Errorf("cannot set to a non-finite value: %v", v)
+	}
+	return nil
+})
+
 // KVCPUTimeUtilGoal is the non-burstable CPU utilization target. The
 // InternalKey retains the historical .app_tenant suffix (predating the
 // collapse) for storage continuity; the public name is the unsuffixed
@@ -31,6 +38,7 @@ var KVCPUTimeUtilGoal = settings.RegisterFloatSetting(
 		"token system, value is in the interval [0,1] where 1 means all cores",
 	0.8,
 	settings.FloatWithMinimum(minTargetUtilFrac),
+	validateFiniteCPUUtil,
 	settings.WithName("admission.cpu_time_tokens.target_util"))
 
 // Keep the pre-collapse admission.cpu_time_tokens.target_util.system_tenant
@@ -74,7 +82,8 @@ var KVCPUTimeUtilBurstDelta = settings.RegisterFloatSetting(
 	// tokens, and the other bucket will slowly use the excess tokens to fill up
 	// to its full size of 85 tokens.
 	0.05,
-	settings.PositiveFloat)
+	settings.PositiveFloat,
+	validateFiniteCPUUtil)
 
 const (
 	// See the extensive comments near isLowCPUUtil declaration for info
