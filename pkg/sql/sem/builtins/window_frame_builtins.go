@@ -8,6 +8,7 @@ package builtins
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/cockroachdb/apd/v3"
@@ -244,7 +245,14 @@ func (w *slidingWindowSumFunc) removeAllBefore(
 		}
 		switch v := value.(type) {
 		case *tree.DInt:
-			err = w.agg.Add(ctx, tree.NewDInt(-*v))
+			if *v == math.MinInt64 {
+				var d tree.DDecimal
+				d.Decimal.SetInt64(int64(*v))
+				d.Decimal.Neg(&d.Decimal)
+				err = w.agg.Add(ctx, &d)
+			} else {
+				err = w.agg.Add(ctx, tree.NewDInt(-*v))
+			}
 		case *tree.DDecimal:
 			d := tree.DDecimal{}
 			d.Neg(&v.Decimal)
