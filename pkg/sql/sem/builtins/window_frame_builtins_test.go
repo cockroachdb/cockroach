@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 
@@ -250,5 +251,87 @@ func TestSlidingWindow(t *testing.T) {
 	defer leaktest.AfterTest(t)()
 	for _, count := range []int{1, 17, 253} {
 		testSlidingWindow(t, count)
+	}
+}
+
+func TestSlidingWindowSumMinInt64(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+
+	evalCtx := eval.NewTestingEvalContext(cluster.MakeTestingClusterSettings())
+	defer evalCtx.Stop(context.Background())
+	acc := evalCtx.TestingMon.MakeBoundAccount()
+	defer acc.Close(context.Background())
+	evalCtx.SingleDatumAggMemAccount = &acc
+
+	values := []int64{5, math.MinInt64, 7, 1, 2, 3, 4, 6}
+	expectedSums := []int64{
+		5,
+		math.MinInt64 + 5,
+		math.MinInt64 + 12,
+		math.MinInt64 + 8,
+		10,
+		6,
+		9,
+		13,
+	}
+	makeWindowFrame := func() *eval.WindowFrameRun {
+		rows := indexedRows{rows: make([]indexedRow, len(values))}
+		for idx, value := range values {
+			rows.rows[idx] = indexedRow{idx: idx, row: tree.Datums{tree.NewDInt(tree.DInt(value))}}
+		}
+		return &eval.WindowFrameRun{
+			Rows:         rows,
+			ArgsIdxs:     []uint32{0},
+			FilterColIdx: tree.NoColumnIdx,
+			Frame: &tree.WindowFrame{
+				Mode: treewindow.ROWS,
+				Bounds: tree.WindowFrameBounds{
+					StartBound: &tree.WindowFrameBound{BoundType: treewindow.OffsetPreceding},
+					EndBound:   &tree.WindowFrameBound{BoundType: treewindow.CurrentRow},
+				},
+			},
+			StartBoundOffset: tree.NewDInt(2),
+		}
+	}
+
+	sum := newSlidingWindowSumFunc(newIntSumAggregate(nil, evalCtx, nil))
+	defer sum.Close(context.Background(), evalCtx)
+	for idx, expected := range expectedSums {
+		wfr := makeWindowFrame()
+		wfr.RowIdx = idx
+		result, err := sum.Compute(context.Background(), evalCtx, wfr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := result.(*tree.DDecimal).Int64()
+		if err != nil {
+			t.Fatalf("expected sum %d to fit in int64: %v", expected, err)
+		}
+		if actual != expected {
+			t.Fatalf("row %d: expected sum %d, got %d", idx, expected, actual)
+		}
+	}
+
+	avg := &avgWindowFunc{sum: newSlidingWindowSumFunc(newIntSumAggregate(nil, evalCtx, nil))}
+	defer avg.Close(context.Background(), evalCtx)
+	for idx, expectedSum := range expectedSums {
+		wfr := makeWindowFrame()
+		wfr.RowIdx = idx
+		result, err := avg.Compute(context.Background(), evalCtx, wfr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := result.(*tree.DDecimal).Float64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		frameSize := idx + 1
+		if frameSize > 3 {
+			frameSize = 3
+		}
+		expectedAvg := float64(expectedSum) / float64(frameSize)
+		if math.Abs(actual-expectedAvg) > 1e-12*math.Max(1, math.Abs(expectedAvg)) {
+			t.Fatalf("row %d: expected average %g, got %g", idx, expectedAvg, actual)
+		}
 	}
 }

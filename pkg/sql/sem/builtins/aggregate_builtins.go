@@ -3763,6 +3763,22 @@ func (a *intSumAggregate) Add(ctx context.Context, datum tree.Datum, _ ...tree.D
 		return nil
 	}
 
+	if d, ok := datum.(*tree.DDecimal); ok {
+		if !a.large {
+			a.large = true
+			a.decSum.SetInt64(a.intSum)
+		}
+		_, err := tree.ExactCtx.Add(&a.decSum, &a.decSum, &d.Decimal)
+		if err != nil {
+			return err
+		}
+		if err := a.updateMemoryUsage(ctx, int64(a.decSum.Size())); err != nil {
+			return err
+		}
+		a.seenNonNull = true
+		return nil
+	}
+
 	t := int64(tree.MustBeDInt(datum))
 	if t != 0 {
 		// The sum can be computed using a single int64 as long as the
