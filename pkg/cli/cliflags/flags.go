@@ -1921,6 +1921,15 @@ Can be set to 1 to ensure only one node is polled for data at a time.
 `,
 	}
 
+	ZipIncludeCollectionManifest = FlagInfo{
+		Name: "include-collection-manifest",
+		Description: `
+Include debug/collection-manifest.json, a versioned summary of observed
+collection outcomes and exclusion checks. The manifest is written before
+archive finalization and is not a guarantee of archive integrity. Redacted
+collections omit artifact paths.`,
+	}
+
 	ZipValidateFile = FlagInfo{
 		Name: "validate-zip-file",
 		Description: `
