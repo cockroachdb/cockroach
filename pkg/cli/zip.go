@@ -536,6 +536,11 @@ INNER JOIN latestprogress ON j.id = latestprogress.job_id;`,
 		reset := zc.firstNodeSQLConn.SetAlwaysInferResultTypes(true)
 		defer reset()
 		for _, jobTrace := range jobTraces {
+			ts := timeutil.Now().Format(`20060102150405`)
+			name := fmt.Sprintf("%s/jobs/%d/%s/trace.zip", zc.prefix, jobTrace.jobID, ts)
+			if !zipCtx.files.shouldIncludeFile(name) {
+				continue
+			}
 			inflightTraceZipper := tracezipper.MakeSQLConnInflightTraceZipper(zc.firstNodeSQLConn.GetDriverConn())
 			jobZip, err := inflightTraceZipper.Zip(ctx, int64(jobTrace.traceID))
 			if err != nil {
@@ -543,8 +548,6 @@ INNER JOIN latestprogress ON j.id = latestprogress.job_id;`,
 				continue
 			}
 
-			ts := timeutil.Now().Format(`20060102150405`)
-			name := fmt.Sprintf("%s/jobs/%d/%s/trace.zip", zc.prefix, jobTrace.jobID, ts)
 			s := zc.clusterPrinter.start(redact.Sprintf("requesting traces for job %d", jobTrace.jobID))
 			if err := zc.z.createRaw(s, name, jobZip); err != nil {
 				log.Dev.Warningf(ctx, "failed to write inflight trace zip for job %d to file %s: %v",
