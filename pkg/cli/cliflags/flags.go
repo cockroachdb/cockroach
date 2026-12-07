@@ -1015,6 +1015,32 @@ in crypto/tls/cipher_suites.go, e.g. TLS_AES_256_GCM_SHA384.
 `,
 	}
 
+	TLSKeyExchangeGroups = FlagInfo{
+		Name: "tls-key-exchange-groups",
+		Description: `
+A comma-separated list of TLS key exchange groups. The node accepts only
+these groups on incoming SQL, RPC and DB Console connections, and offers
+only these groups on its connections to other nodes of this cluster.
+Connections the node makes to external services, such as cloud storage,
+changefeed sinks and identity providers, are not affected. Valid groups
+are the post-quantum hybrid X25519MLKEM768 and the classical X25519,
+CurveP256, CurveP384 and CurveP521. The order of the list is ignored.
+<PRE>
+
+</PRE>
+Use pqc-only to accept only the post-quantum groups. A list that contains
+only post-quantum groups (pqc-only included) also requires TLS 1.3, so
+clients that cannot do post-quantum key exchange are refused.
+<PRE>
+
+</PRE>
+Every node and client must share at least one group with this list.
+CockroachDB nodes and the cockroach CLI offer X25519MLKEM768 by default,
+so pqc-only can be enabled one node at a time. When unset, Go's default
+list applies.
+`,
+	}
+
 	CAKey = FlagInfo{
 		Name:        "ca-key",
 		EnvVar:      "COCKROACH_CA_KEY",

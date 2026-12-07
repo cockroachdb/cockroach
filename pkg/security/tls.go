@@ -8,6 +8,7 @@ package security
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"slices"
 
 	"github.com/cockroachdb/errors"
 )
@@ -144,6 +145,13 @@ func newBaseTLSConfig(settings TLSSettings, caPEM []byte) (*tls.Config, error) {
 		CipherSuites: RecommendedCipherSuites(),
 
 		MinVersion: tls.VersionTLS12,
+	}
+
+	if kx := tlsKeyExchangeGroupsConfigured(); kx != nil {
+		baseCfg.CurvePreferences = slices.Clone(kx.groups)
+		if kx.tls13Only {
+			baseCfg.MinVersion = tls.VersionTLS13
+		}
 	}
 
 	// Allow tests to override curve preferences.

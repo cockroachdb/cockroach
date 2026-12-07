@@ -25,6 +25,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/base"
 	"github.com/cockroachdb/cockroach/pkg/cli/cliflags"
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
+	"github.com/cockroachdb/cockroach/pkg/security"
 	"github.com/cockroachdb/cockroach/pkg/security/securitytest"
 	"github.com/cockroachdb/cockroach/pkg/server/status"
 	"github.com/cockroachdb/cockroach/pkg/storage/storageconfig"
@@ -1996,6 +1997,68 @@ func TestUseNewRPC(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// TestTLSKeyExchangeGroupsFlag checks that `cockroach start` accepts valid
+// --tls-key-exchange-groups values and rejects the ones its startup validation
+// names.
+func TestTLSKeyExchangeGroupsFlag(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	// Avoid leaking configuration changes after the tests end.
+	// initCLIDefaults does not reset startCtx.serverTLSCipherSuites, and
+	// extraServerFlagInit re-applies whatever that field holds to the
+	// process-wide cipher allowlist, so both are reset here explicitly.
+	defer initCLIDefaults()
+	t.Cleanup(func() {
+		startCtx.serverTLSCipherSuites = nil
+		require.NoError(t, security.SetTLSCipherSuitesConfigured(nil))
+		require.NoError(t, security.SetTLSKeyExchangeGroupsConfigured(nil, nil))
+	})
+
+	f := startCmd.Flags()
+	testData := []struct {
+		args        []string
+		expectedErr string
+	}{
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only"}, ""},
+		{[]string{"start", "--tls-key-exchange-groups=X25519MLKEM768,CurveP256"}, ""},
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only", "--tls-cipher-suites=TLS_AES_128_GCM_SHA256"}, ""},
+		{[]string{"start", "--tls-key-exchange-groups="},
+			"--tls-key-exchange-groups must list at least one key exchange group; omit the flag to use the default groups"},
+		{[]string{"start", "--tls-key-exchange-groups=NotAGroup"},
+			`invalid TLS key exchange group "NotAGroup"; valid values: pqc-only, X25519MLKEM768, X25519, CurveP256, CurveP384, CurveP521`},
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only,X25519"},
+			"pqc-only cannot be combined with other key exchange groups"},
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only", "--insecure"},
+			"--tls-key-exchange-groups cannot be used with --insecure"},
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only", "--tls-cipher-suites=TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"},
+			"--tls-key-exchange-groups allows only post-quantum groups, which require TLS 1.3, but --tls-cipher-suites lists no TLS 1.3 cipher suite"},
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only", "--accept-sql-without-tls"},
+			"--tls-key-exchange-groups with only post-quantum groups cannot be used with --accept-sql-without-tls"},
+		{[]string{"start", "--tls-key-exchange-groups=X25519MLKEM768,CurveP256", "--accept-sql-without-tls"}, ""},
+		{[]string{"start", "--tls-key-exchange-groups=pqc-only", "--unencrypted-localhost-http"},
+			"--tls-key-exchange-groups with only post-quantum groups cannot be used with --unencrypted-localhost-http"},
+		{[]string{"start", "--tls-key-exchange-groups=X25519MLKEM768,CurveP256", "--unencrypted-localhost-http"}, ""},
+	}
+	for _, td := range testData {
+		t.Run(strings.Join(td.args[1:], " "), func(t *testing.T) {
+			initCLIDefaults()
+			// pflag appends to a string-slice flag's value on every parse
+			// after the first, and initCLIDefaults does not clear this
+			// field, so an earlier subtest's --tls-cipher-suites value would
+			// otherwise carry over into this one.
+			startCtx.serverTLSCipherSuites = nil
+			require.NoError(t, f.Parse(td.args), "flag parsing failed")
+			err := extraServerFlagInit(startCmd)
+			if td.expectedErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, td.expectedErr)
 		})
 	}
 }

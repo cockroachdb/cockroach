@@ -584,6 +584,9 @@ func init() {
 		// TLS Cipher Suites configured
 		cliflagcfg.StringSliceFlag(f, &startCtx.serverTLSCipherSuites, cliflags.TLSCipherSuites)
 
+		// TLS key exchange groups configured
+		cliflagcfg.StringSliceFlag(f, &startCtx.serverTLSKeyExchangeGroups, cliflags.TLSKeyExchangeGroups)
+
 		// Root cert subject alternate name (SAN)
 		cliflagcfg.StringFlag(f, &startCtx.serverRootCertSAN, cliflags.RootCertSAN)
 
@@ -1308,6 +1311,27 @@ func extraServerFlagInit(cmd *cobra.Command) error {
 	// if both are set, issue: #144935.
 	if err := security.SetTLSCipherSuitesConfigured(startCtx.serverTLSCipherSuites); err != nil {
 		return err
+	}
+	if f := cliflagcfg.FlagSetForCmd(cmd).Lookup(cliflags.TLSKeyExchangeGroups.Name); f != nil &&
+		f.Changed && len(startCtx.serverTLSKeyExchangeGroups) == 0 {
+		return errors.New("--tls-key-exchange-groups must list at least one key exchange group; " +
+			"omit the flag to use the default groups")
+	}
+	if startCtx.serverInsecure && len(startCtx.serverTLSKeyExchangeGroups) > 0 {
+		return errors.New("--tls-key-exchange-groups cannot be used with --insecure")
+	}
+	if err := security.SetTLSKeyExchangeGroupsConfigured(
+		startCtx.serverTLSKeyExchangeGroups, startCtx.serverTLSCipherSuites,
+	); err != nil {
+		return err
+	}
+	if serverCfg.AcceptSQLWithoutTLS && security.TLSKeyExchangeGroupsPostQuantumOnly() {
+		return errors.New("--tls-key-exchange-groups with only post-quantum groups " +
+			"cannot be used with --accept-sql-without-tls")
+	}
+	if startCtx.unencryptedLocalhostHTTP && security.TLSKeyExchangeGroupsPostQuantumOnly() {
+		return errors.New("--tls-key-exchange-groups with only post-quantum groups " +
+			"cannot be used with --unencrypted-localhost-http")
 	}
 	serverCfg.User = username.NodeUserName()
 	serverCfg.Insecure = startCtx.serverInsecure

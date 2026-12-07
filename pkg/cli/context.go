@@ -487,17 +487,18 @@ func setDebugContextDefaults() {
 // See below for defaults.
 var startCtx struct {
 	// server-specific values of some flags.
-	serverInsecure         bool
-	serverSSLCertsDir      string
-	serverCertPrincipalMap []string
-	serverListenAddr       string
-	serverRootCertDN       string
-	serverNodeCertDN       string
-	serverTLSCipherSuites  []string
-	disallowRootLogin      bool
-	allowDebugUser         bool
-	serverRootCertSAN      string
-	serverNodeCertSAN      string
+	serverInsecure             bool
+	serverSSLCertsDir          string
+	serverCertPrincipalMap     []string
+	serverListenAddr           string
+	serverRootCertDN           string
+	serverNodeCertDN           string
+	serverTLSCipherSuites      []string
+	serverTLSKeyExchangeGroups []string
+	disallowRootLogin          bool
+	allowDebugUser             bool
+	serverRootCertSAN          string
+	serverNodeCertSAN          string
 
 	// The TLS auto-handshake parameters.
 	initToken             string
@@ -561,6 +562,7 @@ func setStartContextDefaults() {
 	startCtx.serverNodeCertDN = ""
 	startCtx.disallowRootLogin = false
 	startCtx.allowDebugUser = false
+	startCtx.serverTLSKeyExchangeGroups = nil
 	startCtx.serverRootCertSAN = ""
 	startCtx.serverNodeCertSAN = ""
 	startCtx.serverListenAddr = ""
