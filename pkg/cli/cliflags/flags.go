@@ -1929,6 +1929,15 @@ whether the generated zip file is valid and not corrupted.
 `,
 	}
 
+	ZipValidateFileFull = FlagInfo{
+		Name: "validate-zip-file-full",
+		Description: `
+Read every entry in the generated debug zip to verify its checksum and
+uncompressed size. Implies --validate-zip-file. This incurs an additional
+pass through the archive and is disabled by default.
+`,
+	}
+
 	StmtDiagDeleteAll = FlagInfo{
 		Name:        "all",
 		Description: `Delete all bundles.`,
