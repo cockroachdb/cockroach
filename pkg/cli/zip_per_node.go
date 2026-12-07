@@ -513,8 +513,10 @@ func (zc *debugZipContext) getLogFiles(
 				}
 				return nil
 			}(); err != nil {
+				zc.z.manifest.recordResult(name, "log", err)
 				return sf.fail(err)
 			}
+			zc.z.manifest.record(name, "log", "collected")
 			sf.done()
 			if warnRedactLeak {
 				// Defer the warning, so that it does not get "drowned" as
