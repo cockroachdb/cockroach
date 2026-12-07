@@ -1608,3 +1608,32 @@ func TestZipIncludeAndExcludeFilesDataDriven(t *testing.T) {
 		})
 	})
 }
+
+func TestVerifyDebugZipEntries(t *testing.T) {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	entry, err := w.CreateHeader(&zip.FileHeader{Name: "diagnostic.txt", Method: zip.Store})
+	require.NoError(t, err)
+	_, err = entry.Write([]byte("diagnostic data"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	data := b.Bytes()
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	require.NoError(t, verifyZipEntries(context.Background(), r))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, verifyZipEntries(ctx, r), context.Canceled)
+
+	offset, err := r.File[0].DataOffset()
+	require.NoError(t, err)
+	data[offset] ^= 1
+	// Central directory still opens, but the entry checksum must fail.
+	r, err = zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	err = verifyZipEntries(context.Background(), r)
+	require.ErrorIs(t, err, zip.ErrChecksum)
+	require.ErrorContains(t, err, "diagnostic.txt")
+}

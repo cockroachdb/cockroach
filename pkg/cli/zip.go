@@ -188,9 +188,9 @@ func (zc *debugZipContext) getRedactedNodeDetails(
 type nodeLivenesses = map[roachpb.NodeID]livenesspb.NodeLivenessStatus
 
 // validateZipFile checks the integrity of the generated zip file.
-func validateZipFile(zipFilePath string, zr *zipReporter) error {
+func validateZipFile(ctx context.Context, zipFilePath string, zr *zipReporter) error {
 	// skip validation if the user has not requested it.
-	if !zipCtx.validateZipFile {
+	if !zipCtx.validateZipFile && !zipCtx.validateZipFileFull {
 		return nil
 	}
 	// Open the zip file.
@@ -210,6 +210,44 @@ func validateZipFile(zipFilePath string, zr *zipReporter) error {
 		return err
 	}
 
+	if zipCtx.validateZipFileFull {
+		if err := verifyZipEntries(ctx, &r.Reader); err != nil {
+			return errors.Wrapf(err, "validating debug zip %s", zipFilePath)
+		}
+	}
+	return nil
+}
+
+// verifyZipEntries streams each entry to EOF so archive/zip verifies its size
+// and CRC. Reuse a bounded buffer and check cancellation between reads.
+func verifyZipEntries(ctx context.Context, r *zip.Reader) error {
+	buf := make([]byte, 32*1024)
+	for _, entry := range r.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rc, err := entry.Open()
+		if err != nil {
+			return errors.Wrapf(err, "opening zip entry %q", entry.Name)
+		}
+		readErr := func() error {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				_, err := rc.Read(buf)
+				if err == io.EOF {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}()
+		if err := errors.CombineErrors(readErr, rc.Close()); err != nil {
+			return errors.Wrapf(err, "verifying zip entry %q", entry.Name)
+		}
+	}
 	return nil
 }
 
@@ -296,7 +334,7 @@ func runDebugZip(cmd *cobra.Command, args []string) (retErr error) {
 	z := newZipper(out)
 	defer func() {
 		cErr := z.close()
-		if err = validateZipFile(dirName, zr); err != nil {
+		if err = validateZipFile(ctx, dirName, zr); err != nil {
 			retErr = errors.CombineErrors(retErr, err)
 		}
 		retErr = errors.CombineErrors(retErr, cErr)

@@ -381,6 +381,8 @@ type zipContext struct {
 	// validateZipFile indicates whether the generated zip file should be validated
 	// post debug zip file generation.
 	validateZipFile bool
+	// validateZipFileFull also verifies the contents of every archive entry.
+	validateZipFileFull bool
 }
 
 // setZipContextDefaults set the default values in zipCtx.  This
@@ -404,6 +406,7 @@ func setZipContextDefaults() {
 	zipCtx.cpuProfDuration = 5 * time.Second
 	zipCtx.concurrency = 15
 	zipCtx.validateZipFile = true
+	zipCtx.validateZipFileFull = false
 
 	// File selection covers the last 48 hours by default.
 	// We add 24 hours to now for the end timestamp to ensure
