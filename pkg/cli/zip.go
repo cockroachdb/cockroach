@@ -214,6 +214,9 @@ func validateZipFile(zipFilePath string, zr *zipReporter) error {
 }
 
 func runDebugZip(cmd *cobra.Command, args []string) (retErr error) {
+	if zipCtx.concurrency < 1 {
+		return errors.Newf("--concurrency must be at least 1, got %d", zipCtx.concurrency)
+	}
 	if err := zipCtx.files.validate(); err != nil {
 		return err
 	}
