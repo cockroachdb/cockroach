@@ -1608,3 +1608,20 @@ func TestZipIncludeAndExcludeFilesDataDriven(t *testing.T) {
 		})
 	})
 }
+
+func TestDebugZipRejectsInvalidConcurrency(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+	original := zipCtx.concurrency
+	defer func() { zipCtx.concurrency = original }()
+	for _, concurrency := range []int{0, -1} {
+		t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
+			zipCtx.concurrency = concurrency
+			output := filepath.Join(t.TempDir(), "debug.zip")
+			err := runDebugZip(debugZipCmd, []string{output})
+			require.ErrorContains(t, err, "--concurrency must be at least 1")
+			_, statErr := os.Stat(output)
+			require.True(t, os.IsNotExist(statErr))
+		})
+	}
+}
