@@ -31,6 +31,124 @@ type zipper struct {
 
 	f *os.File
 	z *zip.Writer
+	manifest *zipCollectionManifest
+}
+
+
+// zipManifestEntry describes an observed operation, rather than an exhaustive
+// inventory of all artifacts potentially available on the server.
+type zipManifestEntry struct {
+	Path string `json:"path,omitempty"`
+	Kind string `json:"kind"`
+	Outcome string `json:"outcome"`
+}
+
+const zipManifestEntryLimit = 4096
+const zipManifestPath = "debug/collection-manifest.json"
+
+type zipManifestReport struct {
+	Version int `json:"version"`
+	Status string `json:"status"`
+	Redacted bool `json:"redacted"`
+	TenantsPlanned int `json:"tenants_planned"`
+	TenantsCompleted int `json:"tenants_completed"`
+	Collected int `json:"collected"`
+	Failed int `json:"failed"`
+	ExcludedChecks int `json:"excluded_checks"`
+	OmittedEntries int `json:"omitted_entries"`
+	Entries []zipManifestEntry `json:"entries"`
+}
+
+// zipCollectionManifest serializes observations from concurrent collectors.
+// It stores bounded detail, but aggregate counters include omitted entries.
+type zipCollectionManifest struct {
+	mu syncutil.Mutex
+	report zipManifestReport
+}
+
+func newZipCollectionManifest(redacted bool, tenants int) *zipCollectionManifest {
+	return &zipCollectionManifest{report: zipManifestReport{
+		Version: 1, Redacted: redacted, TenantsPlanned: tenants,
+		Entries: make([]zipManifestEntry, 0),
+	}}
+}
+
+func (m *zipCollectionManifest) record(name, kind, outcome string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch outcome {
+	case "collected":
+		m.report.Collected++
+	case "failed":
+		m.report.Failed++
+	case "excluded":
+		m.report.ExcludedChecks++
+	}
+	if len(m.report.Entries) >= zipManifestEntryLimit {
+		m.report.OmittedEntries++
+		return
+	}
+	// Never include names of excluded artifacts or paths in redacted mode.
+	if m.report.Redacted || outcome == "excluded" {
+		name = ""
+	}
+	// Bound path memory as well as entry count; do not emit a misleading prefix.
+	if len(name) > 1024 {
+		name = ""
+	}
+	m.report.Entries = append(m.report.Entries, zipManifestEntry{
+		Path: name, Kind: kind, Outcome: outcome,
+	})
+}
+
+func (m *zipCollectionManifest) recordResult(name, kind string, err error) {
+	outcome := "collected"
+	if err != nil {
+		outcome = "failed"
+	}
+	m.record(name, kind, outcome)
+}
+
+func (m *zipCollectionManifest) tenantCompleted() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.report.TenantsCompleted++
+}
+
+func (m *zipCollectionManifest) snapshot(aborted bool) zipManifestReport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.report
+	r.Entries = append(make([]zipManifestEntry, 0, len(r.Entries)), r.Entries...)
+	switch {
+	case aborted || r.TenantsCompleted != r.TenantsPlanned:
+		r.Status = "aborted"
+	case r.Failed > 0:
+		r.Status = "completed_with_recorded_errors"
+	default:
+		r.Status = "completed_no_recorded_errors"
+	}
+	return r
+}
+
+func (z *zipper) writeCollectionManifest(aborted bool) error {
+	if z.manifest == nil {
+		return nil
+	}
+	r := z.manifest.snapshot(aborted)
+	z.Lock()
+	defer z.Unlock()
+	w, err := z.createLocked(zipManifestPath, time.Time{})
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(r)
 }
 
 func newZipper(f *os.File) *zipper {
@@ -66,7 +184,8 @@ func (z *zipper) createLocked(name string, mtime time.Time) (io.Writer, error) {
 
 // createRaw creates an entry and writes its contents as a byte slice.
 // Safe for concurrent use.
-func (z *zipper) createRaw(s *zipReporter, name string, b []byte) error {
+func (z *zipper) createRaw(s *zipReporter, name string, b []byte) (retErr error) {
+	defer func() { z.manifest.recordResult(name, "raw", retErr) }()
 	z.Lock()
 	defer z.Unlock()
 
@@ -82,6 +201,7 @@ func (z *zipper) createRaw(s *zipReporter, name string, b []byte) error {
 // createJSON creates an entry and writes its contents from a struct payload, converted to JSON.
 // Safe for concurrent use.
 func (z *zipper) createJSON(s *zipReporter, name string, m interface{}) (err error) {
+	defer func() { z.manifest.recordResult(name, "json", err) }()
 	if !strings.HasSuffix(name, ".json") {
 		return s.fail(errors.Errorf("%s does not have .json suffix", name))
 	}
@@ -106,6 +226,7 @@ func (z *zipper) createJSON(s *zipReporter, name string, m interface{}) (err err
 // createError reports an error payload.
 // Safe for concurrent use.
 func (z *zipper) createError(s *zipReporter, name string, e error) error {
+	z.manifest.record(name, "collection_error", "failed")
 	z.Lock()
 	defer z.Unlock()
 
@@ -146,6 +267,7 @@ func (z *zipper) createRawOrError(s *zipReporter, name string, b []byte, e error
 
 // nodeSelection is used to define a subset of the nodes on the command line.
 type nodeSelection struct {
+	manifest *zipCollectionManifest
 	inclusive     rangeSelection
 	exclusive     rangeSelection
 	includedCache map[int]struct{}
@@ -169,6 +291,9 @@ func (n *nodeSelection) isIncluded(nodeID roachpb.NodeID) bool {
 	// Then filter out excluded IDs.
 	if _, excluded := n.excludedCache[int(nodeID)]; excluded {
 		isIncluded = false
+	}
+	if !isIncluded {
+		n.manifest.record("", "node_filter", "excluded")
 	}
 	return isIncluded
 }
@@ -234,6 +359,7 @@ func (r *rangeSelection) items() map[int]struct{} {
 
 // fileSelection is used to define a subset of the files on the command line.
 type fileSelection struct {
+	manifest *zipCollectionManifest
 	includePatterns []string
 	excludePatterns []string
 	startTimestamp  timestampValue
@@ -290,12 +416,14 @@ func (fs *fileSelection) isIncluded(zipPath string, ctime, mtime time.Time) bool
 	}
 	// Then its mtime must not be before the selected "from" time.
 	if mtime.Before(time.Time(fs.startTimestamp)) {
+		fs.manifest.record("", "time_filter", "excluded")
 		return false
 	}
 	// And the selected "until" time must not be before the ctime.
 	// Note: the inverted call is because `Before` uses strict
 	// inequality.
 	if (*time.Time)(&fs.endTimestamp).Before(ctime) {
+		fs.manifest.record("", "time_filter", "excluded")
 		return false
 	}
 	return true
@@ -320,7 +448,12 @@ func matchPattern(pattern, zipPath string) bool {
 // full path is not available (e.g. "cpu.pprof"). Patterns containing
 // '/' are matched against zipPath; patterns without '/' are matched
 // against filepath.Base(zipPath).
-func (fs *fileSelection) shouldIncludeFile(zipPath string) bool {
+func (fs *fileSelection) shouldIncludeFile(zipPath string) (selected bool) {
+	defer func() {
+		if !selected {
+			fs.manifest.record("", "file_filter", "excluded")
+		}
+	}()
 	// To be included, a file must match at least one include pattern.
 	// Use includePatterns directly rather than retrievalPatterns(),
 	// which is intended only for server-side pre-filtering.
