@@ -1916,8 +1916,11 @@ The zip command will block for the duration specified. Zero disables this featur
 	ZipConcurrency = FlagInfo{
 		Name: "concurrency",
 		Description: `
-The maximum number of nodes to request data from simultaneously.
-Can be set to 1 to ensure only one node is polled for data at a time.
+The maximum number of nodes to request ordinary per-node diagnostics from
+simultaneously. Set this to 1 for sequential per-node collection.
+CPU profiles are an exception: they are requested concurrently from eligible
+nodes before ordinary per-node collection. Set --cpu-profile-duration=0 to
+disable CPU profile collection.
 `,
 	}
 
