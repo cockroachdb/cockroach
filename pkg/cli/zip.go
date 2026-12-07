@@ -504,27 +504,8 @@ INNER JOIN latestprogress ON j.id = latestprogress.job_id;`,
 	if err != nil {
 		return err
 	}
-	vals := make([]driver.Value, 2)
-	jobTraces := make([]jobTrace, 0)
-	for err = rows.Next(vals); err == nil; err = rows.Next(vals) {
-		jobID, ok := vals[0].(int64)
-		if !ok {
-			return errors.New("failed to parse jobID")
-		}
-		progressBytes, ok := vals[1].([]byte)
-		if !ok {
-			return errors.New("failed to parse progress bytes")
-		}
-		progress := &jobspb.Progress{}
-		if err := protoutil.Unmarshal(progressBytes, progress); err != nil {
-			return err
-		}
-		jobTraces = append(jobTraces, jobTrace{jobID: jobspb.JobID(jobID), traceID: progress.TraceID})
-	}
-	if err != io.EOF {
-		return err
-	}
-	if err := rows.Close(); err != nil {
+	jobTraces, err := readDebugZipJobTraces(rows)
+	if err != nil {
 		return err
 	}
 
@@ -555,6 +536,37 @@ INNER JOIN latestprogress ON j.id = latestprogress.job_id;`,
 	}()
 
 	return nil
+}
+
+// readDebugZipJobTraces consumes and closes the result set before another query
+// is issued on the same connection. Preserve both read and close errors.
+func readDebugZipJobTraces(rows clisqlclient.Rows) (_ []jobTrace, retErr error) {
+	defer func() {
+		retErr = errors.CombineErrors(retErr, rows.Close())
+	}()
+	vals := make([]driver.Value, 2)
+	jobTraces := make([]jobTrace, 0)
+	for err := rows.Next(vals); ; err = rows.Next(vals) {
+		if err == io.EOF {
+			return jobTraces, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		jobID, ok := vals[0].(int64)
+		if !ok {
+			return nil, errors.New("failed to parse jobID")
+		}
+		progressBytes, ok := vals[1].([]byte)
+		if !ok {
+			return nil, errors.New("failed to parse progress bytes")
+		}
+		progress := &jobspb.Progress{}
+		if err := protoutil.Unmarshal(progressBytes, progress); err != nil {
+			return nil, err
+		}
+		jobTraces = append(jobTraces, jobTrace{jobID: jobspb.JobID(jobID), traceID: progress.TraceID})
+	}
 }
 
 // dumpTableDataForZip runs the specified SQL query and stores the
