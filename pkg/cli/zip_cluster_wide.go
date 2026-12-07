@@ -14,6 +14,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/kv/kvserver/liveness/livenesspb"
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/server/serverpb"
+	"github.com/cockroachdb/cockroach/pkg/server/status/statuspb"
 	"github.com/cockroachdb/errors"
 	"github.com/cockroachdb/redact"
 	"google.golang.org/grpc/codes"
@@ -147,6 +148,18 @@ func (zc *debugZipContext) collectClusterData(
 			nodesListRedacted, err = zc.status.NodesList(ctx, &serverpb.NodesListRequest{Redact: zipCtx.redact})
 			return err
 		})
+
+		// Keep only status returned by the redaction-aware Nodes RPC. Match by
+		// node ID, not by the order of NodesList. Non-KV tenants fall back to
+		// NodeDetails when the RPC is unavailable.
+		zc.nodesStatusByID = nil
+		if err == nil && nodesStatus != nil {
+			zc.nodesStatusByID = make(map[int32]*statuspb.NodeStatus, len(nodesStatus.Nodes))
+			for i := range nodesStatus.Nodes {
+				nodeStatus := &nodesStatus.Nodes[i]
+				zc.nodesStatusByID[int32(nodeStatus.Desc.NodeID)] = nodeStatus
+			}
+		}
 
 		if zipCtx.files.shouldIncludeFile(path.Join(debugBase, nodesFile)) {
 			if code := status.Code(errors.Cause(err)); code == codes.Unimplemented {
