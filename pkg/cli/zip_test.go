@@ -9,6 +9,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"database/sql/driver"
 	enc_hex "encoding/hex"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 
 	_ "github.com/cockroachdb/cockroach/pkg/backup"
 	"github.com/cockroachdb/cockroach/pkg/base"
+	"github.com/cockroachdb/cockroach/pkg/cli/clisqlclient"
 	"github.com/cockroachdb/cockroach/pkg/jobs"
 	"github.com/cockroachdb/cockroach/pkg/jobs/jobspb"
 	"github.com/cockroachdb/cockroach/pkg/jobs/jobstest"
@@ -1607,4 +1609,65 @@ func TestZipIncludeAndExcludeFilesDataDriven(t *testing.T) {
 			return fileList
 		})
 	})
+}
+
+type debugZipTraceTestRows struct {
+	clisqlclient.Rows
+	values   []driver.Value
+	nextErr  error
+	closeErr error
+	closes   int
+	read     bool
+}
+
+func (r *debugZipTraceTestRows) Next(values []driver.Value) error {
+	if r.read || r.nextErr != nil {
+		if r.nextErr != nil {
+			return r.nextErr
+		}
+		return io.EOF
+	}
+	r.read = true
+	copy(values, r.values)
+	return nil
+}
+
+func (r *debugZipTraceTestRows) Close() error {
+	r.closes++
+	return r.closeErr
+}
+
+func TestReadDebugZipJobTracesClosesRows(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []driver.Value
+		err    error
+		want   string
+	}{
+		{name: "invalid job ID", values: []driver.Value{"invalid", []byte{}}, want: "failed to parse jobID"},
+		{name: "invalid progress", values: []driver.Value{int64(1), "invalid"}, want: "failed to parse progress bytes"},
+		{name: "invalid protobuf", values: []driver.Value{int64(1), []byte{0xff}}, want: ""},
+		{name: "read error", err: errors.New("read failed"), want: "read failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := &debugZipTraceTestRows{values: tc.values, nextErr: tc.err}
+			_, err := readDebugZipJobTraces(rows)
+			require.Error(t, err)
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+			}
+			require.Equal(t, 1, rows.closes)
+		})
+	}
+	rows := &debugZipTraceTestRows{read: true, closeErr: errors.New("close failed")}
+	_, err := readDebugZipJobTraces(rows)
+	require.ErrorContains(t, err, "close failed")
+	require.Equal(t, 1, rows.closes)
+
+	rows = &debugZipTraceTestRows{values: []driver.Value{int64(1), []byte{}}}
+	traces, err := readDebugZipJobTraces(rows)
+	require.NoError(t, err)
+	require.Len(t, traces, 1)
+	require.Equal(t, jobspb.JobID(1), traces[0].jobID)
+	require.Equal(t, 1, rows.closes)
 }
