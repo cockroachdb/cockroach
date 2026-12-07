@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing/tracingpb"
+	"github.com/cockroachdb/cockroach/pkg/util/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,6 +65,10 @@ type mockLockTableGuard struct {
 	stateObserved           chan struct{}
 	toResolve               []roachpb.LockUpdate
 	virtuallyResolveIntents bool
+	waitDeadlines           lockWaitDeadlines
+	// onCurState, if set, is called by CurState with the state it returns,
+	// before it returns it.
+	onCurState func(waitingState)
 }
 
 var _ lockTableGuard = &mockLockTableGuard{}
@@ -72,6 +78,9 @@ func (g *mockLockTableGuard) ShouldWait() bool            { return true }
 func (g *mockLockTableGuard) NewStateChan() chan struct{} { return g.signal }
 func (g *mockLockTableGuard) CurState() (waitingState, error) {
 	s := g.state
+	if g.onCurState != nil {
+		g.onCurState(s)
+	}
 	if g.stateObserved != nil {
 		g.stateObserved <- struct{}{}
 	}
@@ -109,7 +118,8 @@ func (g *mockLockTableGuard) IsKeyLockedByConflictingTxn(
 ) (bool, *enginepb.TxnMeta, error) {
 	panic("unimplemented")
 }
-func (g *mockLockTableGuard) notify() { g.signal <- struct{}{} }
+func (g *mockLockTableGuard) WaitDeadlines() *lockWaitDeadlines { return &g.waitDeadlines }
+func (g *mockLockTableGuard) notify()                           { g.signal <- struct{}{} }
 
 // mockLockTable overrides TransactionIsFinalized, which is the only LockTable
 // method that should be called in this test.
@@ -837,6 +847,435 @@ func testWaitPushWithTimeout(t *testing.T, k waitKind, makeReq func() Request) {
 			})
 		})
 	})
+}
+
+// churnHarness drives a lockTableWaiter through a series of waitFor states, as
+// seen by a request whose lock wait-queue state keeps changing, for the
+// TestLockTableWaiter*SurvivesChurn tests.
+//
+// The waiter's deadlock/liveness push delay and lock timeouts in these tests
+// are an hour or more, so a real timer armed for (any part of) one never fires
+// during a test. Instead, the manual clock is advanced by churnInterval every
+// time the waiter observes a waitFor state (except the first). The waiter acts
+// on a deadline during a test only if it determines that the deadline has
+// passed, in which case it acts without arming a timer.
+type churnHarness struct {
+	w *lockTableWaiterImpl
+	g *mockLockTableGuard
+	// conflict returns the conflict that the waiter waits on at waitFor
+	// observation obs, counting from 0.
+	conflict func(obs int) churnConflict
+	// obs is the number of waitFor observations so far.
+	obs int
+	// pushes are the indexes of the waitFor observations at which the waiter
+	// pushed.
+	pushes []int
+	// pushStarted is signaled when a blocking push starts.
+	pushStarted chan struct{}
+}
+
+type churnConflict struct {
+	txn *roachpb.Transaction
+	key roachpb.Key
+}
+
+const (
+	churnInterval = 15 * time.Minute
+	churnTimeout  = 45 * time.Second
+	// churnPushedMsg is the error message of the final push in the push tests.
+	churnPushedMsg = "test push completed"
+)
+
+func newChurnHarness(
+	t *testing.T, pushDelay time.Duration, conflict func(obs int) churnConflict,
+) (*churnHarness, *mockIntentResolver) {
+	w, ir, g, manual := setupLockTableWaiterTest()
+	LockTableDeadlockOrLivenessDetectionPushDelay.Override(context.Background(), &w.st.SV, pushDelay)
+	h := &churnHarness{w: w, g: g, conflict: conflict, pushStarted: make(chan struct{}, 1)}
+	g.stateObserved = make(chan struct{})
+	g.onCurState = func(s waitingState) {
+		if s.kind != waitFor {
+			return
+		}
+		if h.obs > 0 {
+			manual.Advance(churnInterval)
+		}
+		h.obs++
+	}
+	return h, ir
+}
+
+// blockingPushes makes the waiter's first n pushes block until a lock
+// wait-queue state transition cancels them, like a push waiting in the txn
+// wait-queue would, and its next push fail with churnPushedMsg, so that WaitOn
+// returns.
+func (h *churnHarness) blockingPushes(t *testing.T, ir *mockIntentResolver, n int) {
+	ir.pushTxn = func(
+		ctx context.Context, pushee *enginepb.TxnMeta, _ kvpb.Header, _ kvpb.PushTxnType,
+	) (*roachpb.Transaction, bool, *Error) {
+		obs := h.obs - 1
+		require.Equal(t, h.conflict(obs).txn.ID, pushee.ID, "observation %d", obs)
+		h.pushes = append(h.pushes, obs)
+		if len(h.pushes) <= n {
+			h.pushStarted <- struct{}{}
+			<-ctx.Done()
+			return nil, false, kvpb.NewError(ctx.Err())
+		}
+		return nil, false, kvpb.NewError(errors.New(churnPushedMsg))
+	}
+}
+
+func (h *churnHarness) setState(obs int) {
+	c := h.conflict(obs)
+	h.g.state = waitingState{
+		kind:          waitFor,
+		txn:           &c.txn.TxnMeta,
+		key:           c.key,
+		held:          true,
+		guardStrength: lock.Intent,
+	}
+}
+
+// startWaitOn runs WaitOn on a separate goroutine. The returned cleanup
+// function cancels it and waits for it to exit.
+func (h *churnHarness) startWaitOn(req Request) (errC chan *Error, cleanup func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	errC = make(chan *Error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		errC <- h.w.WaitOn(ctx, req, h.g)
+	}()
+	return errC, func() {
+		cancel()
+		for {
+			select {
+			case <-h.g.stateObserved:
+			case <-done:
+				return
+			}
+		}
+	}
+}
+
+// awaitObs waits for WaitOn to observe the guard's state, failing if it
+// returns first.
+func (h *churnHarness) awaitObs(t *testing.T, errC chan *Error) {
+	select {
+	case <-h.g.stateObserved:
+	case err := <-errC:
+		t.Fatalf("WaitOn returned after %d waitFor observations, pushes at %v: %v",
+			h.obs, h.pushes, err)
+	case <-time.After(churnTimeout):
+		t.Fatalf("timed out waiting for state observation")
+	}
+}
+
+// awaitReturn waits for WaitOn to return without further state transitions.
+func (h *churnHarness) awaitReturn(t *testing.T, errC chan *Error) *Error {
+	select {
+	case err := <-errC:
+		return err
+	case <-time.After(churnTimeout):
+		t.Fatalf("WaitOn still waiting after %d waitFor observations spanning %s; pushes at %v",
+			h.obs, time.Duration(h.obs-1)*churnInterval, h.pushes)
+		return nil
+	}
+}
+
+// runInOneWaitOn runs a single WaitOn call that observes a waitFor state on
+// h.conflict(i) for each observation i, up to and including observation last.
+// The waiter is expected to start a blocking push (see blockingPushes) right
+// after each observation in blockingPushObs, and to return right after
+// observation last. It returns WaitOn's result.
+func (h *churnHarness) runInOneWaitOn(
+	t *testing.T, req Request, blockingPushObs []int, last int,
+) *Error {
+	h.setState(0)
+	h.g.notify()
+	errC, cleanup := h.startWaitOn(req)
+	defer cleanup()
+	for i := 0; i <= last; i++ {
+		if i > 0 {
+			h.setState(i)
+			h.g.notify()
+		}
+		h.awaitObs(t, errC)
+		if slices.Contains(blockingPushObs, i) {
+			select {
+			case <-h.pushStarted:
+			case <-time.After(churnTimeout):
+				t.Fatalf("no push after %d waitFor observations spanning %s; pushes at %v",
+					h.obs, time.Duration(h.obs-1)*churnInterval, h.pushes)
+			}
+		}
+	}
+	return h.awaitReturn(t, errC)
+}
+
+// runAcrossWaitOn runs a WaitOn call for each observation i, up to and
+// including observation last, on the same guard. Each call observes a waitFor
+// state on h.conflict(i). Before observation last, the request then stops
+// waiting (doneWaiting) and WaitOn returns, as if the request were sequenced
+// again and found the conflict again. The call for observation last is
+// expected to return on its own. It returns that call's result.
+func (h *churnHarness) runAcrossWaitOn(t *testing.T, req Request, last int) *Error {
+	var res *Error
+	for i := 0; i <= last; i++ {
+		func() {
+			h.setState(i)
+			h.g.notify()
+			errC, cleanup := h.startWaitOn(req)
+			defer cleanup()
+			h.awaitObs(t, errC)
+			if i == last {
+				res = h.awaitReturn(t, errC)
+				return
+			}
+			h.g.state = waitingState{kind: doneWaiting}
+			h.g.notify()
+			h.awaitObs(t, errC)
+			require.Nil(t, <-errC)
+		}()
+	}
+	return res
+}
+
+func makeChurnReq(lockTimeout time.Duration) Request {
+	txn := makeTxnProto("request")
+	ba := &kvpb.BatchRequest{}
+	ba.Txn = &txn
+	ba.Timestamp = txn.ReadTimestamp
+	return Request{
+		Txn:         &txn,
+		Timestamp:   ba.Timestamp,
+		LockTimeout: lockTimeout,
+		Batch:       ba,
+	}
+}
+
+// TestLockTableWaiterPushDeadlineSurvivesChurn tests that a waiting request
+// pushes the transaction it is waiting on once the deadlock/liveness push delay
+// has elapsed since it started waiting on that transaction, even if it sees
+// lock wait-queue state transitions more often than once per delay. This is a
+// regression test for #176187, where a request waiting on a lock re-entered the
+// lock's wait-queue every 15-20ms, restarted its 100ms push delay each time,
+// and never pushed, so a deadlock between its transaction and the lock holder
+// was never detected.
+func TestLockTableWaiterPushDeadlineSurvivesChurn(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	const pushDelay = time.Hour
+	// The index of the waitFor observation, counting from 0, at which pushDelay
+	// has elapsed since the first observation.
+	const pushObs = int(pushDelay / churnInterval)
+	keyA := roachpb.Key("keyA")
+	pusheeA := makeTxnProto("pusheeA")
+	pusheeB := makeTxnProto("pusheeB")
+	onA := func(int) churnConflict { return churnConflict{txn: &pusheeA, key: keyA} }
+
+	// run runs the waiter with the given conflicts and checks that it pushes
+	// exactly at the observations in expPushObs. All pushes but the last block
+	// until cancelled by the next state transition.
+	run := func(
+		t *testing.T, conflict func(int) churnConflict, acrossWaitOn bool, expPushObs []int,
+	) {
+		h, ir := newChurnHarness(t, pushDelay, conflict)
+		defer h.w.stopper.Stop(context.Background())
+		blocking := expPushObs[:len(expPushObs)-1]
+		h.blockingPushes(t, ir, len(blocking))
+		last := expPushObs[len(expPushObs)-1]
+		var err *Error
+		if acrossWaitOn {
+			err = h.runAcrossWaitOn(t, makeChurnReq(0), last)
+		} else {
+			err = h.runInOneWaitOn(t, makeChurnReq(0), blocking, last)
+		}
+		require.NotNil(t, err)
+		require.ErrorContains(t, err.GoError(), churnPushedMsg)
+		require.Equal(t, expPushObs, h.pushes)
+	}
+
+	// The request is woken up repeatedly while waiting on the same transaction,
+	// within a single WaitOn call.
+	t.Run("same WaitOn call", func(t *testing.T) {
+		run(t, onA, false /* acrossWaitOn */, []int{pushObs})
+	})
+
+	// The request stops waiting (doneWaiting) after each observation, is
+	// sequenced again with the same guard, finds the same transaction's lock
+	// and calls WaitOn again. This is the sequence seen in #176187.
+	t.Run("across WaitOn calls", func(t *testing.T) {
+		run(t, onA, true /* acrossWaitOn */, []int{pushObs})
+	})
+
+	// The request waits on txn A for less than the push delay, then on txn B.
+	// B is pushed one push delay after the request started waiting on it.
+	t.Run("new txn gets a full delay", func(t *testing.T) {
+		const switchObs = pushObs - 1
+		conflict := func(obs int) churnConflict {
+			if obs < switchObs {
+				return churnConflict{txn: &pusheeA, key: keyA}
+			}
+			return churnConflict{txn: &pusheeB, key: keyA}
+		}
+		run(t, conflict, false /* acrossWaitOn */, []int{switchObs + pushObs})
+	})
+
+	// The request alternates between waiting on txns A and B, e.g. between a
+	// lock holder and a request that has claimed the lock after the lock was
+	// removed from the lock table. A is pushed one push delay after the request
+	// first started waiting on it.
+	t.Run("alternating txns", func(t *testing.T) {
+		conflict := func(obs int) churnConflict {
+			if obs%2 == 0 {
+				return churnConflict{txn: &pusheeA, key: keyA}
+			}
+			return churnConflict{txn: &pusheeB, key: keyA}
+		}
+		require.Zero(t, pushObs%2)
+		run(t, conflict, true /* acrossWaitOn */, []int{pushObs})
+	})
+
+	// The request pushes, the push is cancelled by a state transition, and the
+	// request keeps waiting on the same transaction. It waits a full push
+	// delay, counted from that state transition, before pushing again.
+	t.Run("full delay after push", func(t *testing.T) {
+		run(t, onA, false /* acrossWaitOn */, []int{pushObs, 2*pushObs + 1})
+	})
+}
+
+// TestLockTableWaiterLockTimeoutSurvivesChurn tests that a waiting request with
+// a lock timeout stops waiting on a lock once the lock timeout has elapsed since
+// it started waiting on that lock, even if it sees lock wait-queue state
+// transitions more often than once per lock timeout. See
+// TestLockTableWaiterPushDeadlineSurvivesChurn.
+func TestLockTableWaiterLockTimeoutSurvivesChurn(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	const lockTimeout = time.Hour
+	// Longer than any test runs on the manual clock, so that the waiter never
+	// pushes for deadlock or liveness detection.
+	const pushDelay = 100 * time.Hour
+	// The index of the waitFor observation, counting from 0, at which
+	// lockTimeout has elapsed since the first observation.
+	const timeoutObs = int(lockTimeout / churnInterval)
+	keyA, keyB := roachpb.Key("keyA"), roachpb.Key("keyB")
+	pusheeA := makeTxnProto("pusheeA")
+	pusheeB := makeTxnProto("pusheeB")
+	onA := func(int) churnConflict { return churnConflict{txn: &pusheeA, key: keyA} }
+
+	// run runs the waiter with the given conflicts and checks that it times
+	// out at observation expTimeoutObs.
+	run := func(
+		t *testing.T, conflict func(int) churnConflict, acrossWaitOn bool, expTimeoutObs int,
+	) {
+		h, ir := newChurnHarness(t, pushDelay, conflict)
+		defer h.w.stopper.Stop(context.Background())
+		// When the lock timeout expires, the waiter pushes the conflicting txn
+		// without waiting, finds it active, and returns a lock timeout error.
+		ir.pushTxn = func(
+			_ context.Context, pushee *enginepb.TxnMeta, hdr kvpb.Header, _ kvpb.PushTxnType,
+		) (*roachpb.Transaction, bool, *Error) {
+			obs := h.obs - 1
+			require.Equal(t, h.conflict(obs).txn.ID, pushee.ID, "observation %d", obs)
+			require.Equal(t, lock.WaitPolicy_Error, hdr.WaitPolicy)
+			h.pushes = append(h.pushes, obs)
+			return nil, false, kvpb.NewError(&kvpb.TransactionPushError{
+				PusheeTxn: roachpb.Transaction{TxnMeta: *pushee, Status: roachpb.PENDING},
+			})
+		}
+		req := makeChurnReq(lockTimeout)
+		var err *Error
+		if acrossWaitOn {
+			err = h.runAcrossWaitOn(t, req, expTimeoutObs)
+		} else {
+			err = h.runInOneWaitOn(t, req, nil /* blockingPushObs */, expTimeoutObs)
+		}
+		require.NotNil(t, err)
+		wiErr := new(kvpb.WriteIntentError)
+		require.True(t, errors.As(err.GoError(), &wiErr), "%v", err)
+		require.Equal(t, reasonLockTimeout, wiErr.Reason)
+		require.Equal(t, []int{expTimeoutObs}, h.pushes)
+	}
+
+	t.Run("same WaitOn call", func(t *testing.T) {
+		run(t, onA, false /* acrossWaitOn */, timeoutObs)
+	})
+
+	t.Run("across WaitOn calls", func(t *testing.T) {
+		run(t, onA, true /* acrossWaitOn */, timeoutObs)
+	})
+
+	// The request waits on txn A at keyA, then on txn A at keyB. The lock at
+	// keyB times out one lock timeout after the request started waiting on it.
+	t.Run("new key gets a full timeout", func(t *testing.T) {
+		const switchObs = timeoutObs - 1
+		conflict := func(obs int) churnConflict {
+			if obs < switchObs {
+				return churnConflict{txn: &pusheeA, key: keyA}
+			}
+			return churnConflict{txn: &pusheeA, key: keyB}
+		}
+		run(t, conflict, true /* acrossWaitOn */, switchObs+timeoutObs)
+	})
+
+	// The request alternates between waiting on txns A and B at keyA. The lock
+	// held by A times out one lock timeout after the request first started
+	// waiting on it.
+	t.Run("alternating txns", func(t *testing.T) {
+		conflict := func(obs int) churnConflict {
+			if obs%2 == 0 {
+				return churnConflict{txn: &pusheeA, key: keyA}
+			}
+			return churnConflict{txn: &pusheeB, key: keyA}
+		}
+		require.Zero(t, timeoutObs%2)
+		run(t, conflict, false /* acrossWaitOn */, timeoutObs)
+	})
+}
+
+// TestWaitDeadlines tests that waitDeadlines remembers deadlines per conflict,
+// unsets them on reset, and overwrites entries when full.
+func TestWaitDeadlines(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	var d waitDeadlines
+	t0 := timeutil.Unix(1000, 0)
+	const timeout = time.Second
+	txns := make([]uuid.UUID, len(d.entries)+1)
+	for i := range txns {
+		txns[i] = uuid.MakeV4()
+	}
+	keyA, keyB := roachpb.Key("a"), roachpb.Key("b")
+
+	// A new conflict gets a deadline of now plus timeout. The same conflict keeps
+	// its deadline; another key or txn is another conflict.
+	require.Equal(t, t0.Add(timeout), d.get(txns[0], keyA, t0, timeout))
+	require.Equal(t, t0.Add(timeout), d.get(txns[0], keyA, t0.Add(time.Hour), timeout))
+	require.Equal(t, t0.Add(2*timeout), d.get(txns[0], keyB, t0.Add(timeout), timeout))
+	require.Equal(t, t0.Add(2*timeout), d.get(txns[1], keyA, t0.Add(timeout), timeout))
+	require.Equal(t, t0.Add(timeout), d.get(txns[0], keyA, t0.Add(time.Hour), timeout))
+
+	// Reset unsets the deadline for one conflict only.
+	d.reset(txns[0], keyA)
+	require.Equal(t, t0.Add(time.Hour+timeout), d.get(txns[0], keyA, t0.Add(time.Hour), timeout))
+	require.Equal(t, t0.Add(2*timeout), d.get(txns[1], keyA, t0.Add(time.Hour), timeout))
+	d.reset(txns[2], keyA) // not tracked; no-op
+
+	// When full, a new conflict overwrites the entries in round-robin order,
+	// starting with the first one set.
+	d = waitDeadlines{}
+	for i := range d.entries {
+		d.get(txns[i], nil /* key */, t0, timeout)
+	}
+	later := t0.Add(time.Hour)
+	require.Equal(t, later.Add(timeout), d.get(txns[len(d.entries)], nil /* key */, later, timeout))
+	require.Nil(t, d.find(txns[0], nil /* key */))
+	for _, txnID := range txns[1:] {
+		require.NotNil(t, d.find(txnID, nil /* key */))
+	}
 }
 
 // TestLockTableWaiterIntentResolverError tests that the lockTableWaiter
