@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	enc_hex "encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1606,5 +1608,83 @@ func TestZipIncludeAndExcludeFilesDataDriven(t *testing.T) {
 			}
 			return fileList
 		})
+	})
+}
+
+func TestZipCollectionManifest(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+	t.Run("archive", func(t *testing.T) {
+		name := filepath.Join(t.TempDir(), "test.zip")
+		f, err := os.Create(name)
+		require.NoError(t, err)
+		z := newZipper(f)
+		z.manifest = newZipCollectionManifest(false, 2)
+		z.manifest.record("debug/ok.json", "json", "collected")
+		z.manifest.recordResult("debug/failed.json", "json", errors.New("secret error"))
+		fs := fileSelection{manifest: z.manifest, excludePatterns: []string{"*.txt"}}
+		require.False(t, fs.shouldIncludeFile("debug/private.txt"))
+		z.manifest.tenantCompleted()
+		require.NoError(t, z.writeCollectionManifest(true))
+		require.NoError(t, z.close())
+
+		r, err := zip.OpenReader(name)
+		require.NoError(t, err)
+		defer r.Close()
+		require.Len(t, r.File, 1)
+		require.Equal(t, zipManifestPath, r.File[0].Name)
+		in, err := r.File[0].Open()
+		require.NoError(t, err)
+		defer in.Close()
+		raw, err := io.ReadAll(in)
+		require.NoError(t, err)
+		var report zipManifestReport
+		require.NoError(t, json.Unmarshal(raw, &report))
+		require.Equal(t, 1, report.Version)
+		require.Equal(t, "aborted", report.Status)
+		require.Equal(t, 1, report.TenantsCompleted)
+		require.Equal(t, 1, report.Collected)
+		require.Equal(t, 1, report.Failed)
+		require.Equal(t, 1, report.ExcludedChecks)
+		require.NotContains(t, string(raw), "secret error")
+		require.NotContains(t, string(raw), "private.txt")
+	})
+	t.Run("bounded and concurrent", func(t *testing.T) {
+		m := newZipCollectionManifest(true, 1)
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 600; j++ {
+					m.record("private/tenant.json", "json", "collected")
+				}
+			}()
+		}
+		wg.Wait()
+		m.tenantCompleted()
+		r := m.snapshot(false)
+		require.Equal(t, "completed_no_recorded_errors", r.Status)
+		require.Equal(t, 4800, r.Collected)
+		require.Len(t, r.Entries, zipManifestEntryLimit)
+		require.Equal(t, 4800-zipManifestEntryLimit, r.OmittedEntries)
+		for _, e := range r.Entries {
+			require.Empty(t, e.Path)
+		}
+		m.record("private/error.json", "collection_error", "failed")
+		require.Equal(t, "completed_with_recorded_errors", m.snapshot(false).Status)
+	})
+	t.Run("disabled", func(t *testing.T) {
+		name := filepath.Join(t.TempDir(), "test.zip")
+		f, err := os.Create(name)
+		require.NoError(t, err)
+		z := newZipper(f)
+		z.manifest.record("ignored", "json", "failed")
+		require.NoError(t, z.writeCollectionManifest(false))
+		require.NoError(t, z.close())
+		r, err := zip.OpenReader(name)
+		require.NoError(t, err)
+		defer r.Close()
+		require.Empty(t, r.File)
 	})
 }

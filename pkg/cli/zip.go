@@ -294,7 +294,17 @@ func runDebugZip(cmd *cobra.Command, args []string) (retErr error) {
 	}
 
 	z := newZipper(out)
+	if zipCtx.includeCollectionManifest {
+		z.manifest = newZipCollectionManifest(zipCtx.redact || zipCtx.redactLogs, len(tenants))
+		zipCtx.files.manifest = z.manifest
+		zipCtx.nodes.manifest = z.manifest
+		defer func() {
+			zipCtx.files.manifest = nil
+			zipCtx.nodes.manifest = nil
+		}()
+	}
 	defer func() {
+		retErr = errors.CombineErrors(retErr, z.writeCollectionManifest(retErr != nil))
 		cErr := z.close()
 		if err = validateZipFile(dirName, zr); err != nil {
 			retErr = errors.CombineErrors(retErr, err)
@@ -445,15 +455,18 @@ done
 		}(); err != nil {
 			return err
 		}
+		z.manifest.tenantCompleted()
 	}
 
 	if !zipCtx.includeRunningJobTraces {
+		z.manifest.record("", "job_trace_option", "excluded")
 		zr.info("NOTE: Omitted traces of running jobs from this debug zip bundle."+
 			" Use the --%s flag to enable the fetching of this"+
 			" data.", cliflags.ZipIncludeRunningJobTraces.Name)
 	}
 
 	if !zipCtx.includeStacks {
+		z.manifest.record("", "stack_option", "excluded")
 		zr.info("NOTE: Omitted node-level goroutine stack dumps from this debug zip bundle."+
 			" Use the --%s flag to enable the fetching of this"+
 			" data.", cliflags.ZipIncludeGoroutineStacks.Name)
@@ -654,6 +667,7 @@ func (zc *debugZipContext) dumpTableDataForZip(
 			s = zr.start(redact.Sprintf("retrying %s", table))
 			continue
 		}
+		zc.z.manifest.record(name, "sql", "collected")
 		s.done()
 		break
 	}
