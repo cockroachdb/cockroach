@@ -478,6 +478,12 @@ type lockTableGuardImpl struct {
 	str   lock.Strength // Iterates from strongest to weakest lock strength
 	index int
 
+	// waitDeadlines are the deadlines for this request's deadlock/liveness
+	// detection pushes and lock timeouts. They are only accessed by the
+	// lockTableWaiter, from the goroutine sequencing this request, so they are
+	// not protected by mu. See lockTableGuard.WaitDeadlines.
+	waitDeadlines lockWaitDeadlines
+
 	mu struct {
 		syncutil.Mutex
 		// curLockWaitStart represents the timestamp when the request started waiting
@@ -922,6 +928,11 @@ func (g *lockTableGuardImpl) CheckOptimisticNoConflicts(
 		span = stepToNextSpan(g)
 	}
 	return true
+}
+
+// WaitDeadlines implements the lockTableGuard interface.
+func (g *lockTableGuardImpl) WaitDeadlines() *lockWaitDeadlines {
+	return &g.waitDeadlines
 }
 
 func (g *lockTableGuardImpl) IsKeyLockedByConflictingTxn(

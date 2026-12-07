@@ -944,6 +944,15 @@ type lockTableGuard interface {
 	// from starving out regular locking requests. In such cases, true is
 	// returned, but so is nil.
 	IsKeyLockedByConflictingTxn(context.Context, roachpb.Key, lock.Strength) (bool, *enginepb.TxnMeta, error)
+
+	// WaitDeadlines returns the deadlines that the lockTableWaiter tracks for
+	// this request's lock waits. They are owned by the lockTableWaiter and live
+	// as long as the guard, so they are kept when a WaitOn call returns and the
+	// request is sequenced again. See lockWaitDeadlines for details.
+	//
+	// The returned pointer must only be accessed by the goroutine that is
+	// sequencing the request (i.e. the caller of lockTableWaiter.WaitOn).
+	WaitDeadlines() *lockWaitDeadlines
 }
 
 // lockTableWaiter is concerned with waiting in lock wait-queues for locks held

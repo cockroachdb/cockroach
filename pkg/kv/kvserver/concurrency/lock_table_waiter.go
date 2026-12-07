@@ -138,8 +138,13 @@ func (w *lockTableWaiterImpl) WaitOn(
 	defer timer.Stop()
 	var timerC <-chan time.Time
 	var timerWaitingState waitingState
-	// Used to enforce lock timeouts.
+	// Used to enforce lock timeouts. Set on each waitFor state from
+	// deadlines.lockTimeout if the request has a lock timeout.
 	var lockDeadline time.Time
+	// The deadlines for liveness and deadlock detection pushes and for lock
+	// timeouts. They are stored on the guard so that they survive this WaitOn
+	// call returning and the request being sequenced again.
+	deadlines := guard.WaitDeadlines()
 
 	tracer := newContentionEventTracer(tracing.SpanFromContext(ctx), w.clock)
 	// Make sure the contention time info is finalized when exiting the function.
@@ -213,21 +218,25 @@ func (w *lockTableWaiterImpl) WaitOn(
 				// transaction (one that's acquired a claim but not the lock).
 				delay := time.Duration(math.MaxInt64)
 				if deadlockOrLivenessPush {
-					if req.DeadlockTimeout == 0 {
-						delay = LockTableDeadlockOrLivenessDetectionPushDelay.Get(&w.st.SV)
-					} else {
-						delay = req.DeadlockTimeout
+					pushDelay := LockTableDeadlockOrLivenessDetectionPushDelay.Get(&w.st.SV)
+					if req.DeadlockTimeout != 0 {
+						pushDelay = req.DeadlockTimeout
 					}
+					// The push delay counts from when the request first started
+					// waiting on this transaction, not from this state transition.
+					// State transitions can arrive more often than once per delay, and
+					// if each one restarted the delay, the push would never happen.
+					// See lockWaitDeadlines.
+					now := w.clock.PhysicalTime()
+					deadline := deadlines.push.get(state.txn.ID, nil /* key */, now, pushDelay)
+					delay = max(deadline.Sub(now), 0)
 				}
 				if timeoutPush {
-					// Only reset the lock timeout deadline if this is the first time
-					// seeing this lock. Specifically, reset the deadline if this is a
-					// new key or if this is a new transaction for the same key.
-					oldState := timerWaitingState // empty on first pass
-					newLock := !oldState.key.Equal(state.key) || oldState.txn.ID != state.txn.ID
-					if newLock {
-						lockDeadline = w.clock.PhysicalTime().Add(req.LockTimeout)
-					}
+					// The lock timeout counts from when the request first started
+					// waiting on this lock, i.e. on this key and this transaction. See
+					// lockWaitDeadlines.
+					now := w.clock.PhysicalTime()
+					lockDeadline = deadlines.lockTimeout.get(state.txn.ID, state.key, now, req.LockTimeout)
 					delay = minDuration(delay, w.timeUntilDeadline(lockDeadline))
 				}
 
@@ -324,6 +333,10 @@ func (w *lockTableWaiterImpl) WaitOn(
 			if w.onPushTimer != nil {
 				w.onPushTimer()
 			}
+			// The request is about to push. If the push is cancelled by a state
+			// transition and the request keeps waiting on the same transaction, it
+			// waits a full delay before pushing again.
+			deadlines.push.reset(timerWaitingState.txn.ID, nil /* key */)
 
 			// push with the option to wait on the conflict if active.
 			pushWait := func(ctx context.Context) *Error {
@@ -1377,6 +1390,124 @@ func logResolveIntent(ctx context.Context, intent roachpb.LockUpdate) {
 	}
 	log.VEventf(ctx, 2, "resolving intent %s for txn %s with %s status%s",
 		intent.Key, intent.Txn.Short(), intent.Status, obsStr)
+}
+
+// lockWaitDeadlines tracks when a waiting request should act on the conflicts
+// it waits on. There are two kinds of deadline:
+//
+//   - push: when the request pushes the transaction it is waiting on, to detect
+//     deadlocks and abandoned (non-live) transactions. This is the push delay
+//     (kv.lock_table.deadlock_detection_push_delay or the request's
+//     DeadlockTimeout) after the request first started waiting on that
+//     transaction. It is tracked per transaction.
+//   - lockTimeout: when a request with a lock timeout stops waiting on a lock.
+//     This is the lock timeout after the request first started waiting on that
+//     lock. It is tracked per key and transaction.
+//
+// A deadline is kept while the request keeps waiting on the same conflict,
+// across lock wait-queue state transitions and across calls to
+// lockTableWaiter.WaitOn. This is needed because a request can see many state
+// transitions while it waits on the same conflict, each arriving before the
+// delay has elapsed. For example, take request R waiting on a lock held by txn
+// T, with the default 100ms push delay, while a high-priority reader pushes T's
+// timestamp every 15ms. Each push can update T's lock such that R stops
+// waiting (doneWaiting), is sequenced again, finds T's lock again and waits on
+// it again. If each new wait restarted the delay, R would never push T, and a
+// deadlock between R's and T's transactions would never be detected. With the
+// deadline, R pushes T 100ms after it first started waiting on it.
+//
+// Deadlines are remembered for the last few conflicts, not just the current
+// one, because a request can alternate between conflicts without making
+// progress. For example, if T's lock in the example above is removed from the
+// lock table and other requests are queued on the key, the first queued
+// locking request W claims the key. R then waits on W's transaction until W
+// finds T's intent again, after which R waits on T again: R alternates between
+// T and W. With a deadline per transaction, R still pushes T or W one push
+// delay after it started waiting on it. A request that keeps waiting on new
+// transactions, such as one at the back of a busy wait-queue whose lock
+// changes hands, is making progress, and each new transaction gets a full
+// delay.
+//
+// The push deadline for a transaction is unset when the request pushes it. If
+// the push is cancelled by a state transition and the request keeps waiting on
+// the same transaction, it waits a full delay before pushing again, so a
+// waiter pushes each transaction at most about once per delay. Lock timeout
+// deadlines are never unset: the lock timeout bounds the total time spent
+// waiting on a lock, including time spent pushing.
+//
+// lockWaitDeadlines is owned by a lockTableGuard and lives as long as the
+// guard, which is for the duration of one request's sequencing. Its zero value
+// is empty.
+type lockWaitDeadlines struct {
+	push        waitDeadlines
+	lockTimeout waitDeadlines
+}
+
+// waitDeadlines remembers deadlines for up to len(entries) conflicts. When it is
+// full, setting a deadline for a new conflict overwrites an entry, in
+// round-robin order.
+type waitDeadlines struct {
+	entries [4]waitDeadline
+	// next is the index of the entry to overwrite next when all entries are in
+	// use.
+	next int
+}
+
+// waitDeadline is a deadline for one conflict, identified by a transaction and,
+// for lock timeouts, a key.
+type waitDeadline struct {
+	txnID uuid.UUID
+	// key is nil for push deadlines, which are tracked per transaction.
+	key roachpb.Key
+	// deadline is zero if the entry is not in use.
+	deadline time.Time
+}
+
+// get returns the deadline for the conflict with transaction txnID at key, for
+// a request that is waiting on it at time now. If there is no deadline for that
+// conflict, it is set to now plus timeout first.
+func (d *waitDeadlines) get(
+	txnID uuid.UUID, key roachpb.Key, now time.Time, timeout time.Duration,
+) time.Time {
+	if e := d.find(txnID, key); e != nil {
+		return e.deadline
+	}
+	e := d.free()
+	*e = waitDeadline{txnID: txnID, key: key, deadline: now.Add(timeout)}
+	return e.deadline
+}
+
+// reset unsets the deadline for the conflict with transaction txnID at key, if
+// there is one.
+func (d *waitDeadlines) reset(txnID uuid.UUID, key roachpb.Key) {
+	if e := d.find(txnID, key); e != nil {
+		*e = waitDeadline{}
+	}
+}
+
+// find returns the in-use entry for the conflict with transaction txnID at key,
+// or nil.
+func (d *waitDeadlines) find(txnID uuid.UUID, key roachpb.Key) *waitDeadline {
+	for i := range d.entries {
+		e := &d.entries[i]
+		if !e.deadline.IsZero() && e.txnID == txnID && e.key.Equal(key) {
+			return e
+		}
+	}
+	return nil
+}
+
+// free returns an unused entry or, if all are in use, the next entry in
+// round-robin order.
+func (d *waitDeadlines) free() *waitDeadline {
+	for i := range d.entries {
+		if d.entries[i].deadline.IsZero() {
+			return &d.entries[i]
+		}
+	}
+	e := &d.entries[d.next]
+	d.next = (d.next + 1) % len(d.entries)
+	return e
 }
 
 func minDuration(a, b time.Duration) time.Duration {
