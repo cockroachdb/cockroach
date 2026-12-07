@@ -1345,6 +1345,38 @@ func TestZipJobTrace(t *testing.T) {
 		fmt.Fprintln(&fileList, f.Name)
 	}
 	require.Regexp(t, expectedFilesList.String(), fileList.String())
+
+	// File filters must also apply to the dynamically named job trace archives.
+	originalFiles := zipCtx.files
+	defer func() { zipCtx.files = originalFiles }()
+	for _, tc := range []struct {
+		name    string
+		filters fileSelection
+	}{
+		{name: "exclude basename", filters: fileSelection{excludePatterns: []string{"trace.zip"}}},
+		{name: "exclude path", filters: fileSelection{excludePatterns: []string{"/jobs/*/*/trace.zip"}}},
+		{name: "include only json", filters: fileSelection{includePatterns: []string{"*.json"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zipCtx.files = tc.filters
+			excludedZip := filepath.Join(t.TempDir(), "excluded.zip")
+			out, err := os.Create(excludedZip)
+			require.NoError(t, err)
+			z := newZipper(out)
+			zc := debugZipContext{
+				z:                z,
+				clusterPrinter:   zipCtx.newZipReporter("test"),
+				timeout:          3 * time.Second,
+				firstNodeSQLConn: sqlConn,
+			}
+			err = zc.dumpTraceableJobTraces(context.Background())
+			require.NoError(t, errors.CombineErrors(err, z.close()))
+			archive, err := zip.OpenReader(excludedZip)
+			require.NoError(t, err)
+			defer archive.Close()
+			require.Empty(t, archive.File)
+		})
+	}
 	close(blockCh)
 	jobutils.WaitForJobToSucceed(t, runner, importJobID)
 	jobutils.WaitForJobToSucceed(t, runner, importJobID2)
