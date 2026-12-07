@@ -66,6 +66,9 @@ type debugZipContext struct {
 	firstNodeSQLConn clisqlclient.Conn
 
 	sem semaphore.Semaphore
+
+	// Node status is collected by the Nodes RPC using the requested redaction mode.
+	nodesStatusByID map[int32]*statuspb.NodeStatus
 }
 
 var filterFlags = map[string]struct{}{
@@ -126,7 +129,7 @@ func (zc *debugZipContext) forAllNodes(
 	if zipCtx.concurrency == 1 {
 		// Sequential case. Simplify.
 		for _, nodeDetails := range nodesList.Nodes {
-			var nodeStatus *statuspb.NodeStatus
+			nodeStatus := zc.nodesStatusByID[nodeDetails.NodeID]
 			if err := fn(ctx, nodeDetails, nodeStatus, zc.getRedactedNodeDetails(redactedNodesList, nodeDetails.NodeID)); err != nil {
 				return err
 			}
@@ -142,7 +145,7 @@ func (zc *debugZipContext) forAllNodes(
 	var wg sync.WaitGroup
 	for _, nodeDetails := range nodesList.Nodes {
 		wg.Add(1)
-		var nodeStatus *statuspb.NodeStatus
+		nodeStatus := zc.nodesStatusByID[nodeDetails.NodeID]
 		go func(nodeDetails serverpb.NodeDetails, nodeStatus *statuspb.NodeStatus) {
 			defer wg.Done()
 			if err := zc.sem.Acquire(ctx, 1); err != nil {

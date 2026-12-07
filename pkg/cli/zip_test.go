@@ -33,6 +33,8 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/kv/kvserver/liveness"
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/security/username"
+	"github.com/cockroachdb/cockroach/pkg/server/serverpb"
+	"github.com/cockroachdb/cockroach/pkg/server/status/statuspb"
 	"github.com/cockroachdb/cockroach/pkg/settings/cluster"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/descpb"
 	"github.com/cockroachdb/cockroach/pkg/testutils"
@@ -48,6 +50,7 @@ import (
 	"github.com/cockroachdb/datadriven"
 	"github.com/cockroachdb/errors"
 	"github.com/cockroachdb/errors/oserror"
+	"github.com/marusama/semaphore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1607,4 +1610,42 @@ func TestZipIncludeAndExcludeFilesDataDriven(t *testing.T) {
 			return fileList
 		})
 	})
+}
+
+func TestDebugZipForAllNodesUsesMatchingStatus(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+	original := zipCtx.concurrency
+	defer func() { zipCtx.concurrency = original }()
+
+	statuses := map[int32]*statuspb.NodeStatus{
+		1: {Desc: roachpb.NodeDescriptor{NodeID: 1}},
+		2: {Desc: roachpb.NodeDescriptor{NodeID: 2}},
+	}
+	nodes := &serverpb.NodesListResponse{Nodes: []serverpb.NodeDetails{
+		{NodeID: 2}, {NodeID: 3}, {NodeID: 1},
+	}}
+	redacted := &serverpb.NodesListResponse{Nodes: []serverpb.NodeDetails{
+		{NodeID: 1}, {NodeID: 2}, {NodeID: 3},
+	}}
+	for _, concurrency := range []int{1, 2} {
+		t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
+			zipCtx.concurrency = concurrency
+			zc := debugZipContext{
+				sem:             semaphore.New(concurrency),
+				nodesStatusByID: statuses,
+			}
+			var count atomic.Int32
+			err := zc.forAllNodes(context.Background(), nodes, redacted,
+				func(_ context.Context, node serverpb.NodeDetails, got *statuspb.NodeStatus, details serverpb.NodeDetails) error {
+					count.Add(1)
+					if got != statuses[node.NodeID] || details.NodeID != node.NodeID {
+						return errors.Newf("incorrect status or fallback for node %d", node.NodeID)
+					}
+					return nil
+				})
+			require.NoError(t, err)
+			require.Equal(t, int32(3), count.Load())
+		})
+	}
 }
