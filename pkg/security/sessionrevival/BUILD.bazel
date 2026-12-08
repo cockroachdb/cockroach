@@ -12,6 +12,7 @@ go_library(
         "//pkg/util/protoutil",
         "//pkg/util/timeutil",
         "@com_github_cockroachdb_errors//:errors",
+        "@com_github_cockroachdb_redact//:redact",
         "@com_github_gogo_protobuf//types",
     ],
 )
@@ -21,8 +22,13 @@ go_test(
     srcs = ["token_test.go"],
     embed = [":sessionrevival"],
     deps = [
+        "//pkg/security",
+        "//pkg/security/certnames",
+        "//pkg/security/securitytest",
         "//pkg/security/username",
         "//pkg/sql/sessiondatapb",
+        "//pkg/util/leaktest",
+        "//pkg/util/protoutil",
         "//pkg/util/timeutil",
         "@com_github_gogo_protobuf//types",
         "@com_github_stretchr_testify//require",

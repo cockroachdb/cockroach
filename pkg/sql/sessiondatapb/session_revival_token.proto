@@ -16,7 +16,9 @@ message SessionRevivalToken {
   message Payload {
     // The SQL user who can use this token to authenticate.
     string user = 1;
-    // The algorithm used to sign the payload. Can be either Ed25519 or RSA.
+    // The algorithm used to sign the payload: the x509.PublicKeyAlgorithm name
+    // of the tenant signing key (Ed25519 or ECDSA), as chosen by
+    // sessionrevival.signingParams.
     string algorithm = 2;
     // The time that this token is no longer considered valid.
     google.protobuf.Timestamp expires_at = 3;
