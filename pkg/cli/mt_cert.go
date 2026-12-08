@@ -33,6 +33,7 @@ If the CA certificate exists and --overwrite is true, the new CA certificate is 
 			security.CreateTenantCAPair(
 				certCtx.certsDir,
 				certCtx.caKey,
+				certCtx.keyType,
 				certCtx.keySize,
 				certCtx.caCertificateLifetime,
 				certCtx.allowCAKeyReuse,
@@ -90,6 +91,7 @@ If no server addresses are passed, then a default list containing 127.0.0.1, ::1
 			cp, err := security.CreateTenantPair(
 				certCtx.certsDir,
 				certCtx.caKey,
+				certCtx.keyType,
 				certCtx.keySize,
 				certCtx.certificateLifetime,
 				tenantID,

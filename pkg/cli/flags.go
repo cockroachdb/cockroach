@@ -155,6 +155,28 @@ func (a clusterNameSetter) String() string { return *a.clusterName }
 // Type implements the pflag.Value interface.
 func (a clusterNameSetter) Type() string { return "<identifier>" }
 
+// keyTypeSetter wraps the key type of the `cert` commands and validates it
+// during flag parsing.
+type keyTypeSetter struct {
+	keyType *security.KeyType
+}
+
+// String implements the pflag.Value interface.
+func (k keyTypeSetter) String() string { return string(*k.keyType) }
+
+// Type implements the pflag.Value interface.
+func (k keyTypeSetter) Type() string { return "<key type>" }
+
+// Set implements the pflag.Value interface.
+func (k keyTypeSetter) Set(v string) error {
+	keyType, err := security.ParseKeyType(v)
+	if err != nil {
+		return err
+	}
+	*k.keyType = keyType
+	return nil
+}
+
 // tenantIDSetter wraps a list of roachpb.TenantIDs and enables setting them via a command-line flag.
 type tenantIDSetter struct {
 	tenantIDs *[]roachpb.TenantID
@@ -696,6 +718,10 @@ func init() {
 
 		cliflagcfg.StringFlag(f, &certCtx.caKey, cliflags.CAKey)
 		cliflagcfg.IntFlag(f, &certCtx.keySize, cliflags.KeySize)
+		if cmd != mtCreateTenantSigningCertCmd {
+			// Tenant signing keys are always Ed25519.
+			cliflagcfg.VarFlag(f, keyTypeSetter{keyType: &certCtx.keyType}, cliflags.KeyType)
+		}
 		cliflagcfg.BoolFlag(f, &certCtx.overwriteFiles, cliflags.OverwriteFiles)
 
 		if strings.HasSuffix(cmd.Name(), "-ca") {

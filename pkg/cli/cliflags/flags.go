@@ -850,7 +850,17 @@ Note: that --external-io-disable-http or --external-io-disable-implicit-credenti
 	// certificate generation functions.
 	KeySize = FlagInfo{
 		Name:        "key-size",
-		Description: `Key size in bits for RSA CA/Node/Client certificates.`,
+		Description: `Key size in bits for RSA keys. Ignored when --key-type is not rsa.`,
+	}
+
+	KeyType = FlagInfo{
+		Name: "key-type",
+		Description: `
+Type of key to generate: rsa, which uses --key-size, or ecdsa-p384, an
+ECDSA key on the NIST P-384 curve, which ignores --key-size. A CA with
+an ecdsa-p384 key signs certificates with ECDSA and SHA-384. A CA of
+either type can sign certificates of either type. With
+--allow-ca-key-reuse, an existing CA key keeps its own type.`,
 	}
 
 	CertificateLifetime = FlagInfo{

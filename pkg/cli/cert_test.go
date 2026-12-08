@@ -6,12 +6,17 @@
 package cli
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/x509"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/cockroachdb/cockroach/pkg/security"
+	"github.com/cockroachdb/cockroach/pkg/security/securityassets"
 	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
 	"github.com/cockroachdb/cockroach/pkg/util/log"
 	"github.com/stretchr/testify/require"
@@ -66,4 +71,84 @@ func TestCertDefaultKeySize(t *testing.T) {
 	rsaKey, ok := key.(*rsa.PrivateKey)
 	require.True(t, ok, "expected an RSA key, got %T", key)
 	require.Equal(t, 3072, rsaKey.N.BitLen())
+}
+
+// TestCertKeyType checks the --key-type flag of the `cockroach cert` and
+// `cockroach mt cert` commands.
+func TestCertKeyType(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+	defer initCLIDefaults()
+	// The tenant commands find their CA certificate through the security asset
+	// loader, so it must read the files this test writes rather than the
+	// embedded test certificates.
+	securityassets.ResetLoader()
+	defer ResetTest()
+
+	run := func(args ...string) error {
+		TestingReset()
+		return Run(args)
+	}
+	readKey := func(path string) crypto.PrivateKey {
+		contents, err := os.ReadFile(path)
+		require.NoError(t, err)
+		key, err := security.PEMToPrivateKey(contents)
+		require.NoError(t, err)
+		return key
+	}
+	requireP384 := func(key crypto.PrivateKey) {
+		ecKey, ok := key.(*ecdsa.PrivateKey)
+		require.True(t, ok, "expected an ECDSA key, got %T", key)
+		require.Equal(t, elliptic.P384(), ecKey.Curve)
+	}
+
+	certsDir := t.TempDir()
+	certsDirFlag := "--certs-dir=" + certsDir
+	caKeyFlag := "--ca-key=" + filepath.Join(certsDir, "ca.key")
+	tenantCAKeyFlag := "--ca-key=" + filepath.Join(certsDir, "tenant-ca.key")
+	const ecdsaFlag = "--key-type=ecdsa-p384"
+
+	require.NoError(t, run("cert", "create-ca", certsDirFlag, caKeyFlag, ecdsaFlag))
+	require.NoError(t, run("cert", "create-node", "localhost", certsDirFlag, caKeyFlag, ecdsaFlag))
+	require.NoError(t, run("cert", "create-client", "root", certsDirFlag, caKeyFlag, ecdsaFlag,
+		"--also-generate-pkcs8-key"))
+	require.NoError(t, run("cert", "create-client-ca", certsDirFlag,
+		"--ca-key="+filepath.Join(certsDir, "ca-client.key"), ecdsaFlag))
+	require.NoError(t, run("mt", "cert", "create-tenant-client-ca", certsDirFlag, tenantCAKeyFlag,
+		ecdsaFlag))
+	require.NoError(t, run("mt", "cert", "create-tenant-client", "10", certsDirFlag, tenantCAKeyFlag,
+		ecdsaFlag))
+	for _, name := range []string{
+		"ca.key", "node.key", "client.root.key", "ca-client.key", "tenant-ca.key",
+		"client-tenant.10.key",
+	} {
+		requireP384(readKey(filepath.Join(certsDir, name)))
+	}
+	pkcs8, err := os.ReadFile(filepath.Join(certsDir, "client.root.key.pk8"))
+	require.NoError(t, err)
+	pkcs8Key, err := x509.ParsePKCS8PrivateKey(pkcs8)
+	require.NoError(t, err)
+	requireP384(pkcs8Key)
+
+	// --key-size only applies to RSA keys.
+	require.NoError(t, run("cert", "create-node", "localhost", certsDirFlag, caKeyFlag, ecdsaFlag,
+		"--key-size=4096", "--overwrite"))
+	requireP384(readKey(filepath.Join(certsDir, "node.key")))
+
+	// A later command without --key-type gets the default.
+	otherDir := t.TempDir()
+	otherCAKey := filepath.Join(otherDir, "ca.key")
+	require.NoError(t, run("cert", "create-ca", "--certs-dir="+otherDir, "--ca-key="+otherCAKey))
+	rsaKey, ok := readKey(otherCAKey).(*rsa.PrivateKey)
+	require.True(t, ok, "expected an RSA key")
+	require.Equal(t, 3072, rsaKey.N.BitLen())
+
+	require.ErrorContains(t,
+		run("cert", "create-ca", "--certs-dir="+t.TempDir(), caKeyFlag, "--key-type=dsa"),
+		`unknown key type "dsa"; valid values: rsa, ecdsa-p384`)
+
+	// Tenant signing keys are always Ed25519.
+	require.ErrorContains(t,
+		run("mt", "cert", "create-tenant-signing", "10", certsDirFlag, ecdsaFlag),
+		"unknown flag: --key-type")
 }

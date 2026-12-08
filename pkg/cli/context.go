@@ -22,6 +22,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/cli/democluster"
 	"github.com/cockroachdb/cockroach/pkg/clusterversion"
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
+	"github.com/cockroachdb/cockroach/pkg/security"
 	"github.com/cockroachdb/cockroach/pkg/security/clientsecopts"
 	"github.com/cockroachdb/cockroach/pkg/security/username"
 	"github.com/cockroachdb/cockroach/pkg/server"
@@ -236,6 +237,7 @@ func setSQLConnContextDefaults() {
 var certCtx struct {
 	certsDir              string
 	caKey                 string
+	keyType               security.KeyType
 	keySize               int
 	caCertificateLifetime time.Duration
 	certificateLifetime   time.Duration
@@ -262,6 +264,7 @@ var certCtx struct {
 func setCertContextDefaults() {
 	certCtx.certsDir = base.DefaultCertsDirectory
 	certCtx.caKey = ""
+	certCtx.keyType = security.KeyTypeRSA
 	certCtx.keySize = defaultKeySize
 	certCtx.caCertificateLifetime = defaultCALifetime
 	certCtx.certificateLifetime = defaultCertLifetime

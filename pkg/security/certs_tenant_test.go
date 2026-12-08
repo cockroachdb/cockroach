@@ -34,6 +34,7 @@ func makeTenantCerts(t *testing.T, tenant uint64) (certsDir string) {
 	require.NoError(t, security.CreateTenantCAPair(
 		certsDir,
 		tenantCAKey,
+		security.KeyTypeRSA,
 		2048,
 		100000*time.Hour, // basically long-lived
 		false,            // allowKeyReuse
@@ -42,7 +43,7 @@ func makeTenantCerts(t *testing.T, tenant uint64) (certsDir string) {
 
 	// That dedicated service can make client certs for a tenant as follows:
 	tenantCerts, err := security.CreateTenantPair(
-		certsDir, tenantCAKey, testKeySize, 48*time.Hour, tenant, []string{"127.0.0.1"},
+		certsDir, tenantCAKey, security.KeyTypeRSA, testKeySize, 48*time.Hour, tenant, []string{"127.0.0.1"},
 	)
 	require.NoError(t, err)
 	// We write the certs to disk, though in production this would not necessarily
@@ -53,10 +54,10 @@ func makeTenantCerts(t *testing.T, tenant uint64) (certsDir string) {
 	// node certs.
 	serverCAKeyPath := filepath.Join(certsDir, "name-does-not-matter-too.key")
 	require.NoError(t, security.CreateCAPair(
-		certsDir, serverCAKeyPath, testKeySize, 1000*time.Hour, false, false,
+		certsDir, serverCAKeyPath, security.KeyTypeRSA, testKeySize, 1000*time.Hour, false, false,
 	))
 	require.NoError(t, security.CreateNodePair(
-		certsDir, serverCAKeyPath, testKeySize, 500*time.Hour, false, []string{"127.0.0.1"}))
+		certsDir, serverCAKeyPath, security.KeyTypeRSA, testKeySize, 500*time.Hour, false, []string{"127.0.0.1"}))
 
 	// Also check that the tenant signing cert gets created.
 	require.NoError(t, security.CreateTenantSigningPair(certsDir, 500*time.Hour, false /* overwrite */, tenant))

@@ -459,7 +459,7 @@ func (l *DockerCluster) createNodeCerts() {
 	maybePanic(security.CreateNodePair(
 		certsDir,
 		filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		keyLen, 48*time.Hour, true /* overwrite */, nodes))
+		security.KeyTypeRSA, keyLen, 48*time.Hour, true /* overwrite */, nodes))
 }
 
 // startNode starts a Docker container to run testNode. It may be called in

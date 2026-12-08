@@ -53,6 +53,7 @@ func runCreateCACert(cmd *cobra.Command, args []string) error {
 		security.CreateCAPair(
 			certCtx.certsDir,
 			certCtx.caKey,
+			certCtx.keyType,
 			certCtx.keySize,
 			certCtx.caCertificateLifetime,
 			certCtx.allowCAKeyReuse,
@@ -91,6 +92,7 @@ func runCreateClientCACert(cmd *cobra.Command, args []string) error {
 		security.CreateClientCAPair(
 			certCtx.certsDir,
 			certCtx.caKey,
+			certCtx.keyType,
 			certCtx.keySize,
 			certCtx.caCertificateLifetime,
 			certCtx.allowCAKeyReuse,
@@ -133,6 +135,7 @@ func runCreateNodeCert(cmd *cobra.Command, args []string) error {
 		security.CreateNodePair(
 			certCtx.certsDir,
 			certCtx.caKey,
+			certCtx.keyType,
 			certCtx.keySize,
 			certCtx.certificateLifetime,
 			certCtx.overwriteFiles,
@@ -186,6 +189,7 @@ func runCreateClientCert(cmd *cobra.Command, args []string) error {
 		security.CreateClientPair(
 			certCtx.certsDir,
 			certCtx.caKey,
+			certCtx.keyType,
 			certCtx.keySize,
 			certCtx.certificateLifetime,
 			certCtx.overwriteFiles,

@@ -8,6 +8,7 @@ package security_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	gosql "database/sql"
 	"fmt"
@@ -73,7 +74,7 @@ func TestGenerateCACert(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
-		err := security.CreateCAPair(tc.certsDir, tc.caKey, testKeySize,
+		err := security.CreateCAPair(tc.certsDir, tc.caKey, security.KeyTypeRSA, testKeySize,
 			time.Hour*48, tc.allowReuse, tc.overwrite)
 		if !testutils.IsError(err, tc.errStr) {
 			t.Errorf("#%d: expected error %s but got %+v", i, tc.errStr, err)
@@ -118,6 +119,7 @@ func TestGenerateTenantCerts(t *testing.T) {
 	require.NoError(t, security.CreateTenantCAPair(
 		certsDir,
 		caKeyFile,
+		security.KeyTypeRSA,
 		testKeySize,
 		48*time.Hour,
 		false, // allowKeyReuse
@@ -127,6 +129,7 @@ func TestGenerateTenantCerts(t *testing.T) {
 	cp, err := security.CreateTenantPair(
 		certsDir,
 		caKeyFile,
+		security.KeyTypeRSA,
 		testKeySize,
 		time.Hour,
 		999,
@@ -205,7 +208,7 @@ func TestGenerateClientCerts(t *testing.T) {
 
 		caKeyFile := certsDir + "/ca.key"
 		// Generate CA key and crt.
-		require.NoError(t, security.CreateCAPair(certsDir, caKeyFile, testKeySize,
+		require.NoError(t, security.CreateCAPair(certsDir, caKeyFile, security.KeyTypeRSA, testKeySize,
 			time.Hour*72, false /* allowReuse */, false /* overwrite */))
 
 		tenantIDs := []roachpb.TenantID{roachpb.SystemTenantID}
@@ -222,6 +225,7 @@ func TestGenerateClientCerts(t *testing.T) {
 		require.NoError(t, security.CreateClientPair(
 			certsDir,
 			caKeyFile,
+			security.KeyTypeRSA,
 			testKeySize,
 			48*time.Hour,
 			false, /*overwrite */
@@ -270,21 +274,21 @@ func TestGenerateNodeCerts(t *testing.T) {
 	// Try generating node certs without CA certs present.
 	if err := security.CreateNodePair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		testKeySize, time.Hour*48, false, []string{"localhost"},
+		security.KeyTypeRSA, testKeySize, time.Hour*48, false, []string{"localhost"},
 	); err == nil {
 		t.Fatalf("Expected error, but got none")
 	}
 
 	// Now try in the proper order.
 	if err := security.CreateCAPair(
-		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey), testKeySize, time.Hour*96, false, false,
+		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey), security.KeyTypeRSA, testKeySize, time.Hour*96, false, false,
 	); err != nil {
 		t.Fatalf("Expected success, got %v", err)
 	}
 
 	if err := security.CreateNodePair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		testKeySize, time.Hour*48, false, []string{"localhost"},
+		security.KeyTypeRSA, testKeySize, time.Hour*48, false, []string{"localhost"},
 	); err != nil {
 		t.Fatalf("Expected success, got %v", err)
 	}
@@ -296,20 +300,22 @@ func TestGenerateNodeCerts(t *testing.T) {
 // client.root.crt: client certificate for the root user.
 // client-tenant.10.crt: tenant client certificate for tenant 10.
 // tenant-signing.10.crt: tenant signing certificate for tenant 10.
-func generateBaseCerts(certsDir string, clientCertLifetime time.Duration) error {
+func generateBaseCerts(
+	certsDir string, keyType security.KeyType, clientCertLifetime time.Duration,
+) error {
 	{
 		caKey := filepath.Join(certsDir, certnames.EmbeddedCAKey)
 
 		if err := security.CreateCAPair(
 			certsDir, caKey,
-			testKeySize, time.Hour*96, true, true,
+			keyType, testKeySize, time.Hour*96, true, true,
 		); err != nil {
 			return err
 		}
 
 		if err := security.CreateNodePair(
 			certsDir, caKey,
-			testKeySize, time.Hour*48, true, []string{"127.0.0.1"},
+			keyType, testKeySize, time.Hour*48, true, []string{"127.0.0.1"},
 		); err != nil {
 			return err
 		}
@@ -317,6 +323,7 @@ func generateBaseCerts(certsDir string, clientCertLifetime time.Duration) error 
 		if err := security.CreateClientPair(
 			certsDir,
 			caKey,
+			keyType,
 			testKeySize,
 			clientCertLifetime,
 			true,
@@ -334,13 +341,13 @@ func generateBaseCerts(certsDir string, clientCertLifetime time.Duration) error 
 		caKey := filepath.Join(certsDir, certnames.EmbeddedTenantCAKey)
 		if err := security.CreateTenantCAPair(
 			certsDir, caKey,
-			testKeySize, time.Hour*96, true, true,
+			keyType, testKeySize, time.Hour*96, true, true,
 		); err != nil {
 			return err
 		}
 
 		tcp, err := security.CreateTenantPair(certsDir, caKey,
-			testKeySize, time.Hour*48, tenantID, []string{"127.0.0.1"})
+			keyType, testKeySize, time.Hour*48, tenantID, []string{"127.0.0.1"})
 		if err != nil {
 			return err
 		}
@@ -362,7 +369,7 @@ func generateBaseCerts(certsDir string, clientCertLifetime time.Duration) error 
 // client.node.crt: node client cert: signed by ca-client.crt
 // client.root.crt: root client cert: signed by ca-client.crt
 func generateSplitCACerts(certsDir string) error {
-	if err := generateBaseCerts(certsDir, 48*time.Hour); err != nil {
+	if err := generateBaseCerts(certsDir, security.KeyTypeRSA, 48*time.Hour); err != nil {
 		return err
 	}
 
@@ -370,14 +377,14 @@ func generateSplitCACerts(certsDir string) error {
 
 	if err := security.CreateClientCAPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedClientCAKey),
-		testKeySize, time.Hour*96, true, true,
+		security.KeyTypeRSA, testKeySize, time.Hour*96, true, true,
 	); err != nil {
 		return errors.Wrap(err, "could not generate client CA pair")
 	}
 
 	if err := security.CreateClientPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedClientCAKey),
-		testKeySize, time.Hour*48, true, username.NodeUserName(),
+		security.KeyTypeRSA, testKeySize, time.Hour*48, true, username.NodeUserName(),
 		[]roachpb.TenantID{roachpb.SystemTenantID}, nil /* tenantNames */, false,
 	); err != nil {
 		return errors.Wrap(err, "could not generate Client pair")
@@ -385,7 +392,7 @@ func generateSplitCACerts(certsDir string) error {
 
 	if err := security.CreateClientPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedClientCAKey),
-		testKeySize, time.Hour*48, true, username.RootUserName(),
+		security.KeyTypeRSA, testKeySize, time.Hour*48, true, username.RootUserName(),
 		[]roachpb.TenantID{roachpb.SystemTenantID}, nil, false,
 	); err != nil {
 		return errors.Wrap(err, "could not generate Client pair")
@@ -393,14 +400,14 @@ func generateSplitCACerts(certsDir string) error {
 
 	if err := security.CreateUICAPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedUICAKey),
-		testKeySize, time.Hour*96, true, true,
+		security.KeyTypeRSA, testKeySize, time.Hour*96, true, true,
 	); err != nil {
 		return errors.Wrap(err, "could not generate UI CA pair")
 	}
 
 	if err := security.CreateUIPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedUICAKey),
-		testKeySize, time.Hour*48, true, []string{"127.0.0.1"},
+		security.KeyTypeRSA, testKeySize, time.Hour*48, true, []string{"127.0.0.1"},
 	); err != nil {
 		return errors.Wrap(err, "could not generate UI pair")
 	}
@@ -419,7 +426,7 @@ func TestUseCerts(t *testing.T) {
 	defer ResetTest()
 	certsDir := t.TempDir()
 
-	if err := generateBaseCerts(certsDir, 48*time.Hour); err != nil {
+	if err := generateBaseCerts(certsDir, security.KeyTypeRSA, 48*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -494,6 +501,90 @@ func TestUseCerts(t *testing.T) {
 	if err := db.Put(context.Background(), scratchKey, "bar"); err != nil {
 		t.Error(err)
 	}
+}
+
+// TestUseECDSACerts checks that two nodes whose certificates all have ECDSA
+// P-384 keys talk to each other over RPC, and that a node serves HTTP and SQL
+// clients, and TLS 1.2 clients with one of the recommended ECDHE_ECDSA cipher
+// suites.
+func TestUseECDSACerts(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	// Do not mock cert access for this test.
+	securityassets.ResetLoader()
+	defer ResetTest()
+	certsDir := t.TempDir()
+
+	require.NoError(t, generateBaseCerts(certsDir, security.KeyTypeECDSAP384, 48*time.Hour))
+
+	// Web session authentication is disabled in order to avoid the need to
+	// authenticate the HTTP client (session auth has no effect on what is being
+	// tested here). Manual replication keeps every range on node 1, so node 2
+	// reaches the data only over RPC to node 1.
+	tc := serverutils.StartCluster(t, 2, base.TestClusterArgs{
+		ReplicationMode: base.ReplicationManual,
+		ServerArgs: base.TestServerArgs{
+			SSLCertsDir:       certsDir,
+			InsecureWebAccess: true,
+
+			DefaultTestTenant: base.TestIsForStuffThatShouldWorkWithSecondaryTenantsButDoesntYet(109498),
+		},
+	})
+	defer tc.Stopper().Stop(context.Background())
+	s := tc.ApplicationLayer(0)
+
+	// HTTP.
+	sCtx := rpc.NewSecurityContext(
+		rpc.SecurityContextOptions{SSLCertsDir: certsDir},
+		security.CommandTLSSettings{},
+		roachpb.SystemTenantID,
+		tenantcapabilitiesauthorizer.NewAllowEverythingAuthorizer(),
+	)
+	httpClient, err := sCtx.GetHTTPClient()
+	require.NoError(t, err)
+	resp, err := httpClient.Get(s.AdminURL().WithPath("/_status/metrics/local").String())
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// SQL, with an ECDSA client certificate.
+	goDB, err := gosql.Open("postgres", makeSecurePGUrl(
+		s.AdvSQLAddr(), username.RootUser, certsDir,
+		certnames.EmbeddedCACert, certnames.EmbeddedRootCert, certnames.EmbeddedRootKey,
+	))
+	require.NoError(t, err)
+	defer goDB.Close()
+	_, err = goDB.Exec("SELECT 1")
+	require.NoError(t, err)
+
+	// KV, from node 2 to the range on node 1.
+	scratchKey := append(s.Codec().TenantPrefix(), roachpb.Key("foo")...)
+	require.NoError(t, tc.ApplicationLayer(1).DB().Put(context.Background(), scratchKey, "bar"))
+	desc := tc.LookupRangeOrFatal(t, scratchKey)
+	require.False(t, desc.Replicas().HasReplicaOnNode(tc.Server(1).NodeID()),
+		"node 2 has a replica of %s, so its write did not need RPC to node 1", desc)
+
+	// TLS 1.2 needs an ECDHE_ECDSA cipher suite to use an ECDSA certificate.
+	caPEM, err := os.ReadFile(filepath.Join(certsDir, certnames.EmbeddedCACert))
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	conn, err := tls.Dial("tcp", s.HTTPAddr(), &tls.Config{
+		RootCAs:    roots,
+		MaxVersion: tls.VersionTLS12,
+	})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	state := conn.ConnectionState()
+	require.Equal(t, uint16(tls.VersionTLS12), state.Version)
+	require.Contains(t, []uint16{
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	}, state.CipherSuite, "negotiated %s", tls.CipherSuiteName(state.CipherSuite))
+	require.Contains(t, security.RecommendedCipherSuites(), state.CipherSuite)
+	require.Equal(t, x509.ECDSA, state.PeerCertificates[0].PublicKeyAlgorithm)
 }
 
 func makeSecurePGUrl(addr, user, certsDir, caName, certName, keyName string) string {

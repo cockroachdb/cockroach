@@ -11,13 +11,13 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
@@ -78,51 +78,66 @@ func writePKCS8KeyToFile(keyFilePath string, key crypto.PrivateKey, overwrite bo
 // CreateCAPair creates a general CA certificate and associated key.
 func CreateCAPair(
 	certsDir, caKeyPath string,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	allowKeyReuse bool,
 	overwrite bool,
 ) error {
-	return createCACertAndKey(certsDir, caKeyPath, CAPem, keySize, lifetime, allowKeyReuse, overwrite)
+	return createCACertAndKey(
+		certsDir, caKeyPath, CAPem, keyType, keySize, lifetime, allowKeyReuse, overwrite,
+	)
 }
 
 // CreateTenantCAPair creates a tenant client CA pair. The private key is
 // written to caKeyPath and the public key is created in certsDir.
 func CreateTenantCAPair(
 	certsDir, caKeyPath string,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	allowKeyReuse bool,
 	overwrite bool,
 ) error {
-	return createCACertAndKey(certsDir, caKeyPath, TenantCAPem, keySize, lifetime, allowKeyReuse, overwrite)
+	return createCACertAndKey(
+		certsDir, caKeyPath, TenantCAPem, keyType, keySize, lifetime, allowKeyReuse, overwrite,
+	)
 }
 
 // CreateClientCAPair creates a client CA certificate and associated key.
 func CreateClientCAPair(
 	certsDir, caKeyPath string,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	allowKeyReuse bool,
 	overwrite bool,
 ) error {
-	return createCACertAndKey(certsDir, caKeyPath, ClientCAPem, keySize, lifetime, allowKeyReuse, overwrite)
+	return createCACertAndKey(
+		certsDir, caKeyPath, ClientCAPem, keyType, keySize, lifetime, allowKeyReuse, overwrite,
+	)
 }
 
 // CreateUICAPair creates a UI CA certificate and associated key.
 func CreateUICAPair(
 	certsDir, caKeyPath string,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	allowKeyReuse bool,
 	overwrite bool,
 ) error {
-	return createCACertAndKey(certsDir, caKeyPath, UICAPem, keySize, lifetime, allowKeyReuse, overwrite)
+	return createCACertAndKey(
+		certsDir, caKeyPath, UICAPem, keyType, keySize, lifetime, allowKeyReuse, overwrite,
+	)
 }
 
 // createCACertAndKey creates a CA key and a CA certificate.
 // If the certs directory does not exist, it is created.
-// If the key does not exist, it is created.
+// If the key does not exist, it is created with the given keyType and keySize.
+// If the key exists and allowKeyReuse is set, the existing key is reused: it
+// keeps its own type, and keyType and keySize have no effect. keyType must
+// still be a valid KeyType either way.
 // The certificate is written to the certs directory. If the file already exists,
 // we append the original certificates to the new certificate.
 //
@@ -133,6 +148,7 @@ func CreateUICAPair(
 func createCACertAndKey(
 	certsDir, caKeyPath string,
 	caType PemUsage,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	allowKeyReuse bool,
@@ -143,6 +159,9 @@ func createCACertAndKey(
 	}
 	if len(certsDir) == 0 {
 		return errors.New("the path to the certs directory is required")
+	}
+	if !slices.Contains(KeyTypes(), keyType) {
+		return errors.Newf("unknown key type %q", keyType)
 	}
 	if caType != CAPem &&
 		caType != TenantCAPem &&
@@ -166,7 +185,7 @@ func createCACertAndKey(
 		}
 
 		// The key does not exist: create it.
-		key, err = rsa.GenerateKey(rand.Reader, keySize)
+		key, err = generateKey(keyType, keySize)
 		if err != nil {
 			return errors.Wrap(err, "could not generate new CA key")
 		}
@@ -251,7 +270,12 @@ func createCACertAndKey(
 // The CA cert and key must load properly. If multiple certificates
 // exist in the CA cert, the first one is used.
 func CreateNodePair(
-	certsDir, caKeyPath string, keySize int, lifetime time.Duration, overwrite bool, hosts []string,
+	certsDir, caKeyPath string,
+	keyType KeyType,
+	keySize int,
+	lifetime time.Duration,
+	overwrite bool,
+	hosts []string,
 ) error {
 	if len(caKeyPath) == 0 {
 		return errors.New("the path to the CA key is required")
@@ -273,7 +297,7 @@ func CreateNodePair(
 	}
 
 	// Generate certificates and keys.
-	nodeKey, err := rsa.GenerateKey(rand.Reader, keySize)
+	nodeKey, err := generateKey(keyType, keySize)
 	if err != nil {
 		return errors.Wrap(err, "could not generate new node key")
 	}
@@ -309,7 +333,12 @@ func CreateNodePair(
 // The CA cert and key must load properly. If multiple certificates
 // exist in the CA cert, the first one is used.
 func CreateUIPair(
-	certsDir, caKeyPath string, keySize int, lifetime time.Duration, overwrite bool, hosts []string,
+	certsDir, caKeyPath string,
+	keyType KeyType,
+	keySize int,
+	lifetime time.Duration,
+	overwrite bool,
+	hosts []string,
 ) error {
 	if len(caKeyPath) == 0 {
 		return errors.New("the path to the CA key is required")
@@ -331,7 +360,7 @@ func CreateUIPair(
 	}
 
 	// Generate certificates and keys.
-	uiKey, err := rsa.GenerateKey(rand.Reader, keySize)
+	uiKey, err := generateKey(keyType, keySize)
 	if err != nil {
 		return errors.Wrap(err, "could not generate new UI key")
 	}
@@ -365,6 +394,7 @@ func CreateUIPair(
 // By default, tenantID is set to the system tenant ID.
 func CreateClientPair(
 	certsDir, caKeyPath string,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	overwrite bool,
@@ -402,7 +432,7 @@ func CreateClientPair(
 	}
 
 	// Generate certificates and keys.
-	clientKey, err := rsa.GenerateKey(rand.Reader, keySize)
+	clientKey, err := generateKey(keyType, keySize)
 	if err != nil {
 		return errors.Wrap(err, "could not generate new client key")
 	}
@@ -438,7 +468,7 @@ func CreateClientPair(
 
 // TenantPair are client certs for use with multi-tenancy.
 type TenantPair struct {
-	PrivateKey *rsa.PrivateKey
+	PrivateKey crypto.Signer
 	Cert       []byte
 }
 
@@ -450,6 +480,7 @@ type TenantPair struct {
 // To write the returned TenantPair to disk, use WriteTenantPair.
 func CreateTenantPair(
 	certsDir, caKeyPath string,
+	keyType KeyType,
 	keySize int,
 	lifetime time.Duration,
 	tenantIdentifier uint64,
@@ -482,7 +513,7 @@ func CreateTenantPair(
 	}
 
 	// Generate certificates and keys.
-	clientKey, err := rsa.GenerateKey(rand.Reader, keySize)
+	clientKey, err := generateKey(keyType, keySize)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not generate new tenant key")
 	}

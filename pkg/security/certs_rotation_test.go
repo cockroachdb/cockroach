@@ -53,7 +53,7 @@ func TestRotateCerts(t *testing.T) {
 	defer ResetTest()
 	certsDir := t.TempDir()
 
-	if err := generateBaseCerts(certsDir, 48*time.Hour); err != nil {
+	if err := generateBaseCerts(certsDir, security.KeyTypeRSA, 48*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +158,7 @@ func TestRotateCerts(t *testing.T) {
 	if err := os.RemoveAll(certsDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateBaseCerts(certsDir, 54*time.Hour); err != nil {
+	if err := generateBaseCerts(certsDir, security.KeyTypeRSA, 54*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -278,7 +278,7 @@ func TestRotateCerts(t *testing.T) {
 	if err := os.Remove(filepath.Join(certsDir, certnames.EmbeddedCAKey)); err != nil {
 		t.Fatal(err)
 	}
-	if err := generateBaseCerts(certsDir, 58*time.Hour); err != nil {
+	if err := generateBaseCerts(certsDir, security.KeyTypeRSA, 58*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 

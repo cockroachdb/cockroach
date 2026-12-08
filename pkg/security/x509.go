@@ -43,10 +43,11 @@ const (
 	TenantsOU = "Tenants"
 )
 
-// newTemplate returns a partially-filled template.
+// newTemplate returns a partially-filled template for a certificate whose
+// subject public key is pub; pub determines the base key usage.
 // It should be further populated based on whether the cert is for a CA or node.
 func newTemplate(
-	commonName string, lifetime time.Duration, orgUnits ...string,
+	commonName string, lifetime time.Duration, pub crypto.PublicKey, orgUnits ...string,
 ) (*x509.Certificate, error) {
 	// Generate a random serial number.
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
@@ -69,7 +70,7 @@ func newTemplate(
 		NotBefore: notBefore,
 		NotAfter:  notAfter,
 
-		KeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		KeyUsage: keyUsageFor(pub),
 	}
 
 	return cert, nil
@@ -78,7 +79,7 @@ func newTemplate(
 // GenerateCA generates a CA certificate and signs it using the signer (a private key).
 // It returns the DER-encoded certificate.
 func GenerateCA(signer crypto.Signer, lifetime time.Duration) ([]byte, error) {
-	template, err := newTemplate(caCommonName, lifetime)
+	template, err := newTemplate(caCommonName, lifetime, signer.Public())
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +130,7 @@ func GenerateServerCert(
 	hosts []string,
 ) ([]byte, error) {
 	// Create template for user.
-	template, err := newTemplate(user.Normalized(), lifetime)
+	template, err := newTemplate(user.Normalized(), lifetime, nodePublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +173,7 @@ func GenerateUIServerCert(
 	hosts []string,
 ) ([]byte, error) {
 	// Use the first host as the CN. We still place all in the alternative subject name.
-	template, err := newTemplate(hosts[0], lifetime)
+	template, err := newTemplate(hosts[0], lifetime, certPublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +215,7 @@ func GenerateTenantCert(
 	}
 
 	// Create template for user.
-	template, err := newTemplate(fmt.Sprintf("%d", tenantID), lifetime, TenantsOU)
+	template, err := newTemplate(fmt.Sprintf("%d", tenantID), lifetime, clientPublicKey, TenantsOU)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +261,7 @@ func GenerateClientCert(
 	}
 
 	// Create template for user.
-	template, err := newTemplate(user.Normalized(), lifetime)
+	template, err := newTemplate(user.Normalized(), lifetime, clientPublicKey)
 	if err != nil {
 		return nil, err
 	}

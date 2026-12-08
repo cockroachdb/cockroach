@@ -1475,6 +1475,7 @@ func (c *transientCluster) generateCerts(ctx context.Context, certsDir string) (
 			if err := security.CreateCAPair(
 				certsDir,
 				caKeyPath,
+				security.KeyTypeRSA,
 				c.demoCtx.DefaultKeySize,
 				c.demoCtx.DefaultCALifetime,
 				true,  /* allowKeyReuse */
@@ -1498,6 +1499,7 @@ func (c *transientCluster) generateCerts(ctx context.Context, certsDir string) (
 		if err := security.CreateNodePair(
 			certsDir,
 			caKeyPath,
+			security.KeyTypeRSA,
 			c.demoCtx.DefaultKeySize,
 			c.demoCtx.DefaultCertLifetime,
 			true, /* overwrite */
@@ -1512,6 +1514,7 @@ func (c *transientCluster) generateCerts(ctx context.Context, certsDir string) (
 		if err := security.CreateClientPair(
 			certsDir,
 			caKeyPath,
+			security.KeyTypeRSA,
 			c.demoCtx.DefaultKeySize,
 			c.demoCtx.DefaultCertLifetime,
 			true, /* overwrite */
@@ -1529,6 +1532,7 @@ func (c *transientCluster) generateCerts(ctx context.Context, certsDir string) (
 		if err := security.CreateClientPair(
 			certsDir,
 			caKeyPath,
+			security.KeyTypeRSA,
 			c.demoCtx.DefaultKeySize,
 			c.demoCtx.DefaultCertLifetime,
 			true, /* overwrite */
@@ -1560,6 +1564,7 @@ func (c *transientCluster) generateCerts(ctx context.Context, certsDir string) (
 				pair, err := security.CreateTenantPair(
 					certsDir,
 					caKeyPath,
+					security.KeyTypeRSA,
 					c.demoCtx.DefaultKeySize,
 					c.demoCtx.DefaultCertLifetime,
 					2,

@@ -50,7 +50,7 @@ func GenerateCerts(ctx context.Context) func() {
 
 	maybePanic(security.CreateCAPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		keyLen, 96*time.Hour, false, false))
+		security.KeyTypeRSA, keyLen, 96*time.Hour, false, false))
 
 	// Root user.
 	// Scope root user to system tenant and tenant ID 5 which is what we use by default for acceptance
@@ -58,7 +58,7 @@ func GenerateCerts(ctx context.Context) func() {
 	userScopes := []roachpb.TenantID{roachpb.SystemTenantID, roachpb.MustMakeTenantID(5)}
 	maybePanic(security.CreateClientPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		keyLen, 48*time.Hour, false, username.RootUserName(), userScopes,
+		security.KeyTypeRSA, keyLen, 48*time.Hour, false, username.RootUserName(), userScopes,
 		nil /* tenantNames */, true /* generate pk8 key */))
 
 	// Test user.
@@ -66,13 +66,13 @@ func GenerateCerts(ctx context.Context) func() {
 	// tests.
 	maybePanic(security.CreateClientPair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		keyLen, 48*time.Hour, false, username.TestUserName(), userScopes,
+		security.KeyTypeRSA, keyLen, 48*time.Hour, false, username.TestUserName(), userScopes,
 		nil /* tenantNames */, true /* generate pk8 key */))
 
 	// Certs for starting a cockroach server.
 	maybePanic(security.CreateNodePair(
 		certsDir, filepath.Join(certsDir, certnames.EmbeddedCAKey),
-		keyLen, 48*time.Hour, false, []string{"localhost", "cockroach"}))
+		security.KeyTypeRSA, keyLen, 48*time.Hour, false, []string{"localhost", "cockroach"}))
 
 	// Store a copy of the client certificate and private key in a PKCS#12
 	// bundle, which is the only format understood by Npgsql (.NET).
