@@ -222,3 +222,41 @@ func TestAuthorizationJWT_UserinfoErrorPaths(t *testing.T) {
 		})
 	}
 }
+
+// TestAuthorizationJWT_UserinfoGetsTrimmedToken verifies that when the token
+// has no groups claim, the userinfo lookup receives the token without the
+// whitespace it arrived with.
+func TestAuthorizationJWT_UserinfoGetsTrimmedToken(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	s := serverutils.StartServerOnly(t, base.TestServerArgs{})
+	defer s.Stopper().Stop(ctx)
+
+	JWTAuthZEnabled.Override(ctx, &s.ClusterSettings().SV, true)
+	JWTAuthGroupClaim.Override(ctx, &s.ClusterSettings().SV, "groups")
+	verifier := ConfigureJWTAuth(ctx, s.AmbientCtx(), s.ClusterSettings(), s.StorageClusterID())
+
+	// No groups claim, so ExtractGroups falls back to userinfo.
+	tok := makeTokenWithClaims(t, map[string]any{
+		jwt.SubjectKey: "alice",
+		jwt.IssuerKey:  "issuer1",
+	})
+	compact, err := jwt.Sign(tok, jwt.WithKey(jwa.HS256, []byte("secret")))
+	require.NoError(t, err)
+
+	var bearer []byte
+	defer testutils.TestingHook(&fetchGroupsFromUserinfo, func(
+		_ context.Context, _ *cluster.Settings, _ string, token []byte, _ *httputil.Client,
+	) ([]string, error) {
+		bearer = token
+		return []string{"team1"}, nil
+	})()
+
+	token := append(append([]byte(" "), compact...), '\n')
+	groups, err := verifier.ExtractGroups(ctx, s.ClusterSettings(), token)
+	require.NoError(t, err)
+	require.Equal(t, []string{"team1"}, groups)
+	require.Equal(t, string(compact), string(bearer))
+}

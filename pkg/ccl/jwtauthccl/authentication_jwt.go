@@ -6,6 +6,7 @@
 package jwtauthccl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -137,6 +138,25 @@ func (authenticator *jwtAuthenticator) mapUsername(
 	return users, err
 }
 
+// requireCompactJWS returns tokenBytes without its leading and trailing
+// whitespace, or the standard invalid-token error if what remains is empty or
+// starts with '{'. jwx also accepts the JSON serializations of JWS, in which
+// the payload whose signature is verified and the claims jwx returns can
+// differ. jwx parses its input as JSON exactly when the first non-whitespace
+// character is '{', so the returned bytes always reach jwx's compact parser,
+// which judges the rest of the form (it accepts '=' padding, '+', '/' and line
+// breaks in a segment). Callers pass the returned bytes, never tokenBytes, to
+// jwx and to the userinfo endpoint. The error never includes token bytes.
+func requireCompactJWS(tokenBytes []byte, errPrefix redact.SafeString) ([]byte, error) {
+	trimmed := bytes.TrimSpace(tokenBytes)
+	if len(trimmed) == 0 || trimmed[0] == '{' {
+		return nil, errors.WithDetail(
+			errors.Newf("%s: invalid token", errPrefix),
+			"token is not in compact JWS form")
+	}
+	return trimmed, nil
+}
+
 // ValidateJWTLogin checks that a given token is a valid credential for the given user.
 // In particular, it checks that:
 // * JWT authentication is enabled.
@@ -167,6 +187,11 @@ func (authenticator *jwtAuthenticator) ValidateJWTLogin(
 	}
 
 	telemetry.Inc(beginAuthUseCounter)
+
+	tokenBytes, err := requireCompactJWS(tokenBytes, "JWT authentication")
+	if err != nil {
+		return "", err
+	}
 
 	// Validate the token as below:
 	// 1. Check the token format and extract issuer
@@ -274,6 +299,10 @@ func (authenticator *jwtAuthenticator) retrieveIdentity(
 	if !conf.enabled {
 		return user, errors.New("JWT authentication: not enabled")
 	}
+	tokenBytes, err := requireCompactJWS(tokenBytes, "JWT authentication")
+	if err != nil {
+		return user, err
+	}
 	unverifiedToken, err := jwt.ParseInsecure(tokenBytes)
 	if err != nil {
 		return user, errors.WithDetailf(
@@ -375,6 +404,11 @@ func (a *jwtAuthenticator) VerifyAndExtractIssuer(
 
 	if !enabled {
 		return "", "", errors.New("JWT authentication: not enabled")
+	}
+
+	tokenBytes, err := requireCompactJWS(tokenBytes, "JWT authentication")
+	if err != nil {
+		return "", "", err
 	}
 
 	// Parse token without verifying signature to pull out issuer & key id.
