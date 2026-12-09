@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1164,5 +1165,181 @@ func TestJWTAuthWithIssuerJWKSConfAutoFetchJWKS(t *testing.T) {
 				require.Equal(t, detailedErrMsg, redact.RedactableString(testCase.detailedErrMsg))
 			}
 		})
+	}
+}
+
+// jsonJWS rewrites the compact JWS in compact as a JSON-serialized JWS (RFC
+// 7515 §7.2) with the same protected header, payload and signature: the
+// general form if general is set, the flattened form otherwise. outerMembers,
+// if not empty, is a comma-separated list of JSON members to add to the outer
+// object. The signature does not cover them.
+func jsonJWS(t *testing.T, compact []byte, general bool, outerMembers string) []byte {
+	parts := strings.Split(string(compact), ".")
+	require.Len(t, parts, 3)
+	protected, payload, signature := parts[0], parts[1], parts[2]
+	var sb strings.Builder
+	if general {
+		fmt.Fprintf(&sb, `{"payload":%q,"signatures":[{"protected":%q,"signature":%q}]`,
+			payload, protected, signature)
+	} else {
+		fmt.Fprintf(&sb, `{"payload":%q,"protected":%q,"signature":%q`,
+			payload, protected, signature)
+	}
+	if outerMembers != "" {
+		sb.WriteString("," + outerMembers)
+	}
+	sb.WriteString("}")
+	return []byte(sb.String())
+}
+
+// TestJWTRejectsJSONSerializedJWS verifies that JWT login reads no claim from
+// a JSON-serialized JWS, even when the token carries a payload with a valid
+// signature, and that every compact token jwx accepts still logs in.
+func TestJWTRejectsJSONSerializedJWS(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	ctx := context.Background()
+	s := serverutils.StartServerOnly(t, base.TestServerArgs{})
+	defer s.Stopper().Stop(ctx)
+	identMap, err := identmap.From(strings.NewReader(""))
+	require.NoError(t, err)
+	keySet, key, _ := createJWKS(t)
+
+	JWTAuthEnabled.Override(ctx, &s.ClusterSettings().SV, true)
+	JWTAuthJWKS.Override(ctx, &s.ClusterSettings().SV, serializePublicKeySet(t, keySet))
+	JWTAuthIssuersConfig.Override(ctx, &s.ClusterSettings().SV, issuer1)
+	JWTAuthAudience.Override(ctx, &s.ClusterSettings().SV, audience1)
+	verifier := ConfigureJWTAuth(ctx, s.AmbientCtx(), s.ClusterSettings(), s.StorageClusterID())
+
+	user1 := username.MakeSQLUsernameFromPreNormalizedString(username1)
+	user2 := username.MakeSQLUsernameFromPreNormalizedString(username2)
+	expiry := timeutil.Now().Add(time.Hour)
+
+	// A token for username1 with a valid signature.
+	compact := createJWT(t, username1, audience1, issuer1, expiry, key, jwa.RS256, "", "")
+	// Claims for username2 that no key has signed.
+	unsigned := fmt.Sprintf(`"sub":%q,"aud":%q,"iss":%q,"exp":%d`,
+		username2, audience1, issuer1, expiry.Unix())
+
+	for _, tc := range []struct {
+		name  string
+		token []byte
+		user  username.SQLUsername
+	}{
+		// The signed token on its own, in each JSON serialization.
+		{name: "flattened", token: jsonJWS(t, compact, false /* general */, ""), user: user1},
+		{name: "general", token: jsonJWS(t, compact, true /* general */, ""), user: user1},
+		// The signed token for username1 with the unsigned claims for username2
+		// next to it. A login as username2 must not succeed.
+		{
+			name:  "flattened with unsigned claims",
+			token: jsonJWS(t, compact, false /* general */, unsigned),
+			user:  user2,
+		},
+		{
+			name:  "general with unsigned claims",
+			token: jsonJWS(t, compact, true /* general */, unsigned),
+			user:  user2,
+		},
+		// The unsigned claims with no signature at all.
+		{name: "unsigned claims only", token: []byte("{" + unsigned + "}"), user: user2},
+		// jwx skips a no-break space (U+00A0) before it looks for '{'.
+		{
+			name:  "no-break space before flattened with unsigned claims",
+			token: append([]byte("\u00a0"), jsonJWS(t, compact, false /* general */, unsigned)...),
+			user:  user2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireNotCompact := func(err error) {
+				require.ErrorContains(t, err, "JWT authentication: invalid token")
+				require.Contains(t, errors.FlattenDetails(err), "token is not in compact JWS form")
+			}
+			_, err := verifier.ValidateJWTLogin(ctx, s.ClusterSettings(), tc.user, tc.token, identMap)
+			requireNotCompact(err)
+			_, err = verifier.RetrieveIdentity(ctx, tc.user, tc.token, identMap)
+			requireNotCompact(err)
+		})
+	}
+
+	// withSignature returns compact with its signature segment replaced by the
+	// result of encode on the signature bytes. jwx decodes each segment with or
+	// without padding, in either base64 alphabet, and skips line breaks, so
+	// every variant below still verifies.
+	withSignature := func(encode func(sig []byte) string) []byte {
+		parts := strings.Split(string(compact), ".")
+		require.Len(t, parts, 3)
+		sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+		require.NoError(t, err)
+		return []byte(parts[0] + "." + parts[1] + "." + encode(sig))
+	}
+
+	// The compact token logs in as username1 only: with or without whitespace
+	// around it, and in every encoding of its signature that jwx accepts.
+	for _, tc := range []struct {
+		name  string
+		token []byte
+	}{
+		{name: "compact", token: compact},
+		{name: "trailing newline", token: []byte(string(compact) + "\n")},
+		{name: "leading space and trailing CRLF", token: []byte(" " + string(compact) + "\r\n")},
+		// A 2048-bit RSA signature is 256 bytes, so its padded encoding always
+		// ends in "==".
+		{name: "padded signature", token: withSignature(base64.URLEncoding.EncodeToString)},
+		{
+			name:  "standard alphabet signature",
+			token: withSignature(base64.RawStdEncoding.EncodeToString),
+		},
+		{
+			name: "line break inside signature",
+			token: withSignature(func(sig []byte) string {
+				encoded := base64.RawURLEncoding.EncodeToString(sig)
+				return encoded[:64] + "\r\n" + encoded[64:]
+			}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := verifier.ValidateJWTLogin(ctx, s.ClusterSettings(), user1, tc.token, identMap)
+			require.NoError(t, err)
+			retrievedUser, err := verifier.RetrieveIdentity(ctx, user1, tc.token, identMap)
+			require.NoError(t, err)
+			require.Equal(t, username1, retrievedUser.Normalized())
+			_, err = verifier.ValidateJWTLogin(ctx, s.ClusterSettings(), user2, tc.token, identMap)
+			require.ErrorContains(t, err, "JWT authentication: invalid principal")
+		})
+	}
+}
+
+// TestRequireCompactJWS verifies that requireCompactJWS removes whitespace
+// around a token, passes on every token that jwx would not parse as JSON, and
+// rejects an empty token or one that starts with '{'.
+func TestRequireCompactJWS(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+	defer log.Scope(t).Close(t)
+
+	for _, tc := range []struct{ token, want string }{
+		{token: "a.b.c", want: "a.b.c"},
+		{token: "a.b.c\n", want: "a.b.c"},
+		{token: "\t a.b.c \r\n", want: "a.b.c"},
+		{token: "\u00a0a.b.c", want: "a.b.c"},
+		// jwx accepts these compact forms.
+		{token: "a.b=.c==", want: "a.b=.c=="},
+		{token: "a.b+/.c", want: "a.b+/.c"},
+		{token: "a.b\r\nb.c", want: "a.b\r\nb.c"},
+		// jwx rejects these itself.
+		{token: "a.b", want: "a.b"},
+		{token: "a.b.c.d.e", want: "a.b.c.d.e"},
+	} {
+		got, err := requireCompactJWS([]byte(tc.token), "JWT authentication")
+		require.NoError(t, err, "token %q", tc.token)
+		require.Equal(t, tc.want, string(got), "token %q", tc.token)
+	}
+	for _, token := range []string{
+		"", " ", "\r\n", `{"aud":"a"}`, ` {"aud":"a"}`, "\n\t{", "\u00a0{", "\u2003{",
+	} {
+		_, err := requireCompactJWS([]byte(token), "JWT authentication")
+		require.EqualError(t, err, "JWT authentication: invalid token", "token %q", token)
+		require.Equal(t, "token is not in compact JWS form", errors.FlattenDetails(err))
 	}
 }
