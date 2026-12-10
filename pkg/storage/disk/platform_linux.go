@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/cockroach/pkg/util/log"
+	"github.com/cockroachdb/cockroach/pkg/util/syncutil"
 	"github.com/cockroachdb/cockroach/pkg/util/sysutil"
 	"github.com/cockroachdb/errors"
 	"github.com/cockroachdb/pebble/vfs"
@@ -30,7 +31,17 @@ import (
 
 // A linuxStatsCollector collects disk stats from /proc/diskstats. It keeps
 // /proc/diskstats open, issuing `ReadAt` calls to re-read stats.
+//
+// collect (the disk monitor's polling loop) and collectInstantaneous
+// (admission control) may run concurrently on the same collector. The mutex
+// serializes their reads of the shared file descriptor: /proc/diskstats is a
+// seq_file whose iterator state (including its read position) is per open
+// file, not per read. A full ReadAt issues several pread(2) calls, and if
+// another reader re-renders the file from offset 0 in between, the final
+// "expect EOF" pread can return trailing bytes of the new rendering instead
+// of 0, corrupting the buffer and failing to parse.
 type linuxStatsCollector struct {
+	syncutil.Mutex
 	vfs.File
 	buf []byte
 }
@@ -39,6 +50,9 @@ type linuxStatsCollector struct {
 func (s *linuxStatsCollector) collect(
 	disks []*monitoredDisk, now time.Time,
 ) (countCollected int, err error) {
+	s.Lock()
+	defer s.Unlock()
+
 	var n int
 	n, s.buf, err = readProcDiskstats(s.File, s.buf)
 	if err != nil {
@@ -69,7 +83,11 @@ func (s *linuxStatsCollector) collectInstantaneous(
 	buf = ensureMinSizeBuffer(buf)
 
 	var n int
-	n, buf, err = readProcDiskstats(s.File, buf)
+	func() {
+		s.Lock()
+		defer s.Unlock()
+		n, buf, err = readProcDiskstats(s.File, buf)
+	}()
 	if err != nil {
 		return 0, buf, err
 	}

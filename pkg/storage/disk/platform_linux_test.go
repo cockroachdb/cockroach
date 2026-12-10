@@ -9,8 +9,13 @@ package disk
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/cockroachdb/cockroach/pkg/util/leaktest"
+	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
+	"github.com/cockroachdb/pebble/vfs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -262,5 +267,52 @@ func TestEnsureMinSizeBuffer(t *testing.T) {
 				require.Greater(t, len(got), 64)
 			}
 		})
+	}
+}
+
+// TestLinuxStatsCollector_ConcurrentReads exercises the disk monitor's polling
+// read (collect) and admission control's read (collectInstantaneous)
+// concurrently on one collector, which share a single /proc/diskstats file
+// descriptor. Every read must observe a complete, parseable rendering of the
+// file.
+func TestLinuxStatsCollector_ConcurrentReads(t *testing.T) {
+	defer leaktest.AfterTest(t)()
+
+	s, err := newStatsCollector(vfs.Default)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, s.Close()) }()
+
+	const duration = time.Second
+	deadline := timeutil.Now().Add(duration)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for timeutil.Now().Before(deadline) {
+			if _, err := s.collect(nil /* disks */, timeutil.Now()); err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var buf []byte
+		for timeutil.Now().Before(deadline) {
+			var err error
+			_, buf, err = s.collectInstantaneous(
+				nil /* disks */, timeutil.Now(), func(traceEvent) {}, buf,
+			)
+			if err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
 	}
 }
