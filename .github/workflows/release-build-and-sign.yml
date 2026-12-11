@@ -15,7 +15,7 @@
 #     +-> build-per-platform-ibm (matrix: 3 linux platforms, no telemetry —
 #         release-24.3 has no linux-s390x support, so the IBM matrix mirrors
 #         build-linux above instead of carrying the extra platform.)
-#     +-> generate-sbom (SBOM + notices + license-types; independent of builds)
+#     +-> generate-sbom (SBOM + notices + license-types + VEX; independent of builds)
 #           |
 #           +---> build-docker (needs build-linux)
 #           +---> build-docker-ibm (needs IBM linux builds)
@@ -442,6 +442,8 @@ jobs:
   # Generates the CycloneDX SBOM, third-party notices, and unique
   # license-types list from source via the release-eng sbom tool, and
   # uploads the SBOM + license-types list to the staged release bucket.
+  # Releases built with a patched Go fork also get a best-effort OpenVEX
+  # document from the release-eng vex tool, staged next to the SBOM.
   # Fails the build on any copyleft license conflict or SBOM validation
   # error. Runs entirely on the host (Go + Bazel installed below); the
   # tool needs both go and bazel on PATH. Independent of the per-platform
@@ -519,6 +521,30 @@ jobs:
         run: |
           build/github/release-generate-sbom.sh
 
+      # Stages cockroach@<version>.openvex.json next to the SBOM when the Go
+      # SDK is a patched cockroachdb/go fork. Best effort: a failure or hang
+      # never fails the job; the next step turns it into a warning.
+      - name: Generate and upload VEX
+        id: vex
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          # TODO(gh-migration): remove TC_ compat vars once TeamCity is decommissioned.
+          TC_BUILD_BRANCH: ${{ github.ref_name }}
+          BUILD_VCS_NUMBER: ${{ inputs.sha || github.sha }}
+        run: |
+          # setup-go installed sbom's Go and pinned GOTOOLCHAIN=local; let Go
+          # fetch a newer toolchain if vex/go.mod asks for one.
+          (cd release-eng/vex && GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o "${GITHUB_WORKSPACE}/artifacts/vex" .)
+          build/github/release-generate-vex.sh
+
+      - name: Warn about missing VEX
+        if: steps.vex.outcome != 'success'
+        run: |
+          msg='Generating or staging the OpenVEX document failed, so this release has no openvex.json next to its SBOM. The SBOM and the release are unaffected; see the "Generate and upload VEX" step log.'
+          echo "::warning title=OpenVEX document not staged::$msg"
+          printf '> [!WARNING]\n> %s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload SBOM, license-types, and notices
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
@@ -526,6 +552,7 @@ jobs:
           path: |
             artifacts/cockroach@*.sbom.cyclonedx.json
             artifacts/cockroach@*.list-of-license-types.txt
+            artifacts/cockroach@*.openvex.json
             artifacts/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 
