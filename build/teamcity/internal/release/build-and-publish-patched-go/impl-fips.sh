@@ -37,9 +37,10 @@ rm ./patches/017-fix-linkage.patch
 # Lower the requirements in case we need to bootstrap with an older Go version
 sed -i "s/go mod tidy/go mod tidy -go=1.16/g" scripts/create-secondary-patch.sh
 ./scripts/full-initialize-repo.sh "go$GO_VERSION"
-cd go/src
-# Apply the CRL patch
-patch -p2 </bootstrap/diff.patch
+cd go
+# Apply the CRL patch from the Go root: it also touches files outside src/.
+patch -p1 </bootstrap/diff.patch
+cd src
 # add a special version modifier so we can explicitly use it in bazel
 sed -i '1 s/$/fips/' ../VERSION
 ./make.bash -v

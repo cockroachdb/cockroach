@@ -167,13 +167,13 @@ load(
 go_download_sdk(
     name = "go_sdk",
     sdks = {
-        "darwin_amd64": ("go1.22.12.darwin-amd64.tar.gz", "4ae93792da4c07f40fc261c58e6625baa719d693326dec4d632bb255c87a26fa"),
-        "darwin_arm64": ("go1.22.12.darwin-arm64.tar.gz", "d709bf004997f9224eb78c3990191d51034f921b3c11d408259338a7e16e8ecb"),
-        "linux_amd64": ("go1.22.12.linux-amd64.tar.gz", "59f8528a5294bc036d203d77d8c6a29143eb06b0582e41c7957abc5ab862dbb7"),
-        "linux_arm64": ("go1.22.12.linux-arm64.tar.gz", "f10d343037f84704237a61535c8d62a1763a448ff16fa8cae3df390dbfdf8007"),
-        "windows_amd64": ("go1.22.12.windows-amd64.tar.gz", "c829f4e9135298859b8df11f7fab7b497ed763553f3ef244ad5a9d4ae99030d3"),
+        "darwin_amd64": ("go1.22.12.darwin-amd64.tar.gz", "850f0f1e756932efe486385be28d62920fd0366f0d8375341f42de92585ce5b6"),
+        "darwin_arm64": ("go1.22.12.darwin-arm64.tar.gz", "aaab1f9a57ff3434dc3ed1e366130c203be27b8a91e8f3d2a2ac7844df014dd5"),
+        "linux_amd64": ("go1.22.12.linux-amd64.tar.gz", "4deaa2a380f20e0932f4626303bcd9018506125aeb7737e03eac35c712b3a690"),
+        "linux_arm64": ("go1.22.12.linux-arm64.tar.gz", "ff6fdec222da76ce3a31551fbd60c6f62b1c95befcd2764442da380f9f5008f9"),
+        "windows_amd64": ("go1.22.12.windows-amd64.tar.gz", "57eb0c218ed33609b614b2aca4ee437f7f236b9e2b3c438d936e4dbd403979bd"),
     },
-    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261202-013904/{}"],
+    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261211-224243/{}"],
     version = "1.22.12",
 )
 
@@ -652,8 +652,8 @@ go_download_sdk(
     # able to provide additional diagnostic information such as the expected version of OpenSSL.
     experiments = ["boringcrypto"],
     sdks = {
-        "linux_amd64": ("go1.22.12fips.linux-amd64.tar.gz", "cf6f88576e477680072400e3b4b4417fa28e7e32165f1f0753b0f07be91cf5ac"),
+        "linux_amd64": ("go1.22.12fips.linux-amd64.tar.gz", "c18172fa20c644efaf10df26b7b9cd63415cfde64df982e4c24f481ca2cb54e3"),
     },
-    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261202-013904/{}"],
+    urls = ["https://storage.googleapis.com/public-bazel-artifacts/go/20261211-224243/{}"],
     version = "1.22.12fips",
 )
