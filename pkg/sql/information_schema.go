@@ -1732,6 +1732,13 @@ https://www.postgresql.org/docs/9.5/infoschema-views.html`,
 				if !table.IsView() {
 					return nil
 				}
+				// The view definition exposes the underlying tables and columns, so
+				// only show views the user has a privilege on, as PostgreSQL does.
+				if hasAny, err := p.HasAnyPrivilege(ctx, table); err != nil {
+					return err
+				} else if !hasAny {
+					return nil
+				}
 				// Note that the view query printed will not include any column aliases
 				// specified outside the initial view query into the definition returned,
 				// unlike Postgres. For example, for the view created via

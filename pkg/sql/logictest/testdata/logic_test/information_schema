@@ -3080,6 +3080,33 @@ WHERE TABLE_NAME='v_xyz'
 is_updatable  is_insertable_into  is_trigger_updatable  is_trigger_deletable  is_trigger_insertable_into
 NO            NO                  NO                    NO                    NO
 
+# A user with no privilege on the view must not see its definition. The default
+# privileges set up above grant SELECT to testuser, so revoke it first.
+statement ok
+REVOKE ALL ON other_db.v_xyz FROM testuser
+
+user testuser
+
+query T
+SELECT view_definition FROM other_db.information_schema.views
+WHERE table_name = 'v_xyz'
+----
+
+user root
+
+statement ok
+GRANT SELECT ON other_db.v_xyz TO testuser
+
+user testuser
+
+query T
+SELECT view_definition FROM other_db.information_schema.views
+WHERE table_name = 'v_xyz'
+----
+SELECT i FROM other_db.public.xyz
+
+user root
+
 statement ok
 SET DATABASE = 'test'
 
