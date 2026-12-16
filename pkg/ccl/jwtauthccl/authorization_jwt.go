@@ -112,6 +112,11 @@ func (a *jwtAuthenticator) ExtractGroups(
 		return nil, nil
 	}
 
+	tokenBytes, err := requireCompactJWS(tokenBytes, "JWT authorization")
+	if err != nil {
+		return nil, err
+	}
+
 	tok, err := jwt.ParseInsecure(tokenBytes)
 	if err != nil {
 		return nil, errors.WithDetailf(
