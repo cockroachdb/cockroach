@@ -5390,3 +5390,146 @@ insert min_arbiters
                 │    └── column1
                 └── first-agg
                      └── rowid_default
+
+# A check constraint on a virtual computed column depends on the column
+# families of the columns in the computed expression. Under read committed, the
+# upsert should fail if only some of those families are updated.
+
+exec-ddl
+CREATE TABLE virt_check_fams (
+  id INT PRIMARY KEY,
+  a INT NOT NULL,
+  b INT NOT NULL,
+  c INT AS (a + b) VIRTUAL,
+  CONSTRAINT small CHECK (c < 10),
+  FAMILY f1 (id, a),
+  FAMILY f2 (b)
+)
+----
+
+build isolation=ReadCommitted
+INSERT INTO virt_check_fams (id, a, b) VALUES (1, 6, 1) ON CONFLICT (id) DO UPDATE SET a = excluded.a
+----
+error (0A000): unimplemented: multi-column-family check constraints are not yet supported under read committed isolation
+
+build isolation=ReadCommitted
+INSERT INTO virt_check_fams (id, a, b) VALUES (1, 1, 6) ON CONFLICT (id) DO UPDATE SET b = excluded.b
+----
+upsert virt_check_fams
+ ├── arbiter indexes: virt_check_fams_pkey
+ ├── columns: <none>
+ ├── canary column: id:11
+ ├── fetch columns: id:11 a:12 b:13 c:14
+ ├── insert-mapping:
+ │    ├── column1:7 => id:1
+ │    ├── column2:8 => a:2
+ │    ├── column3:9 => b:3
+ │    └── c_comp:10 => c:4
+ ├── update-mapping:
+ │    ├── column3:9 => b:3
+ │    └── upsert_c:20 => c:4
+ ├── check columns: check1:21
+ └── project
+      ├── columns: check1:21 column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16 c_comp:17 upsert_id:18 upsert_a:19 upsert_c:20
+      ├── project
+      │    ├── columns: upsert_id:18 upsert_a:19 upsert_c:20 column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16 c_comp:17
+      │    ├── project
+      │    │    ├── columns: c_comp:17 column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    ├── left-join (hash)
+      │    │    │    ├── columns: column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    │    ├── ensure-upsert-distinct-on
+      │    │    │    │    ├── columns: column1:7!null column2:8!null column3:9!null c_comp:10!null
+      │    │    │    │    ├── grouping columns: column1:7!null
+      │    │    │    │    ├── project
+      │    │    │    │    │    ├── columns: c_comp:10!null column1:7!null column2:8!null column3:9!null
+      │    │    │    │    │    ├── values
+      │    │    │    │    │    │    ├── columns: column1:7!null column2:8!null column3:9!null
+      │    │    │    │    │    │    └── (1, 1, 6)
+      │    │    │    │    │    └── projections
+      │    │    │    │    │         └── column2:8 + column3:9 [as=c_comp:10]
+      │    │    │    │    └── aggregations
+      │    │    │    │         ├── first-agg [as=column2:8]
+      │    │    │    │         │    └── column2:8
+      │    │    │    │         ├── first-agg [as=column3:9]
+      │    │    │    │         │    └── column3:9
+      │    │    │    │         └── first-agg [as=c_comp:10]
+      │    │    │    │              └── c_comp:10
+      │    │    │    ├── project
+      │    │    │    │    ├── columns: c:14!null id:11!null a:12!null b:13!null crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    │    │    ├── scan virt_check_fams
+      │    │    │    │    │    ├── columns: id:11!null a:12!null b:13!null crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    │    │    │    ├── computed column expressions
+      │    │    │    │    │    │    └── c:14
+      │    │    │    │    │    │         └── a:12 + b:13
+      │    │    │    │    │    └── flags: avoid-full-scan disabled not visible index feature
+      │    │    │    │    └── projections
+      │    │    │    │         └── a:12 + b:13 [as=c:14]
+      │    │    │    └── filters
+      │    │    │         └── column1:7 = id:11
+      │    │    └── projections
+      │    │         └── a:12 + column3:9 [as=c_comp:17]
+      │    └── projections
+      │         ├── CASE WHEN id:11 IS NULL THEN column1:7 ELSE id:11 END [as=upsert_id:18]
+      │         ├── CASE WHEN id:11 IS NULL THEN column2:8 ELSE a:12 END [as=upsert_a:19]
+      │         └── CASE WHEN id:11 IS NULL THEN c_comp:10 ELSE c_comp:17 END [as=upsert_c:20]
+      └── projections
+           └── upsert_c:20 < 10 [as=check1:21]
+
+# Updating every family the virtual column depends on is fine.
+build isolation=ReadCommitted
+INSERT INTO virt_check_fams (id, a, b) VALUES (1, 1, 6) ON CONFLICT (id) DO UPDATE SET a = excluded.a, b = excluded.b
+----
+upsert virt_check_fams
+ ├── arbiter indexes: virt_check_fams_pkey
+ ├── columns: <none>
+ ├── canary column: id:11
+ ├── fetch columns: id:11 a:12 b:13 c:14
+ ├── insert-mapping:
+ │    ├── column1:7 => id:1
+ │    ├── column2:8 => a:2
+ │    ├── column3:9 => b:3
+ │    └── c_comp:10 => c:4
+ ├── update-mapping:
+ │    ├── column2:8 => a:2
+ │    ├── column3:9 => b:3
+ │    └── c_comp:10 => c:4
+ ├── check columns: check1:18
+ └── project
+      ├── columns: check1:18!null column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16 upsert_id:17
+      ├── project
+      │    ├── columns: upsert_id:17 column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    ├── left-join (hash)
+      │    │    ├── columns: column1:7!null column2:8!null column3:9!null c_comp:10!null id:11 a:12 b:13 c:14 crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    ├── ensure-upsert-distinct-on
+      │    │    │    ├── columns: column1:7!null column2:8!null column3:9!null c_comp:10!null
+      │    │    │    ├── grouping columns: column1:7!null
+      │    │    │    ├── project
+      │    │    │    │    ├── columns: c_comp:10!null column1:7!null column2:8!null column3:9!null
+      │    │    │    │    ├── values
+      │    │    │    │    │    ├── columns: column1:7!null column2:8!null column3:9!null
+      │    │    │    │    │    └── (1, 1, 6)
+      │    │    │    │    └── projections
+      │    │    │    │         └── column2:8 + column3:9 [as=c_comp:10]
+      │    │    │    └── aggregations
+      │    │    │         ├── first-agg [as=column2:8]
+      │    │    │         │    └── column2:8
+      │    │    │         ├── first-agg [as=column3:9]
+      │    │    │         │    └── column3:9
+      │    │    │         └── first-agg [as=c_comp:10]
+      │    │    │              └── c_comp:10
+      │    │    ├── project
+      │    │    │    ├── columns: c:14!null id:11!null a:12!null b:13!null crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    │    ├── scan virt_check_fams
+      │    │    │    │    ├── columns: id:11!null a:12!null b:13!null crdb_internal_mvcc_timestamp:15 tableoid:16
+      │    │    │    │    ├── computed column expressions
+      │    │    │    │    │    └── c:14
+      │    │    │    │    │         └── a:12 + b:13
+      │    │    │    │    └── flags: avoid-full-scan disabled not visible index feature
+      │    │    │    └── projections
+      │    │    │         └── a:12 + b:13 [as=c:14]
+      │    │    └── filters
+      │    │         └── column1:7 = id:11
+      │    └── projections
+      │         └── CASE WHEN id:11 IS NULL THEN column1:7 ELSE id:11 END [as=upsert_id:17]
+      └── projections
+           └── c_comp:10 < 10 [as=check1:18]

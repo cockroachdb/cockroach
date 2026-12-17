@@ -759,3 +759,57 @@ statement ok
 RESET default_transaction_isolation
 
 subtest end
+
+subtest check_virtual_computed_multi_family
+
+# A check constraint on a virtual computed column depends on the column
+# families of the columns in its expression. Updating only some of them must
+# be rejected under READ COMMITTED, like a direct multi-column-family check.
+statement ok
+CREATE TABLE t_virt_check (
+  id INT PRIMARY KEY,
+  a INT NOT NULL,
+  b INT NOT NULL,
+  c INT AS (a + b) VIRTUAL,
+  CONSTRAINT small CHECK (c < 10),
+  FAMILY f1 (id, a),
+  FAMILY f2 (b)
+)
+
+statement ok
+INSERT INTO t_virt_check (id, a, b) VALUES (1, 1, 1)
+
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED
+
+statement error multi-column-family check constraints are not yet supported under read committed isolation
+UPDATE t_virt_check SET a = 6 WHERE id = 1
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED
+
+statement error multi-column-family check constraints are not yet supported under read committed isolation
+INSERT INTO t_virt_check (id, a, b) VALUES (1, 1, 6) ON CONFLICT (id) DO UPDATE SET b = excluded.b
+
+statement ok
+ROLLBACK
+
+# Updating all the families the column depends on is allowed.
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED
+
+statement ok
+UPDATE t_virt_check SET a = 2, b = 2 WHERE id = 1
+
+statement ok
+COMMIT
+
+query III
+SELECT id, a, b FROM t_virt_check
+----
+1  2  2
+
+subtest end
