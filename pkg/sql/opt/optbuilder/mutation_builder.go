@@ -1204,9 +1204,15 @@ func (mb *mutationBuilder) addCheckConstraintCols(
 				if mb.b.evalCtx.TxnIsoLevel != isolation.Serializable {
 					// Find the columns referenced in the check constraint that are being
 					// read and updated.
+					//
+					// Virtual computed columns do not belong to any column family, so
+					// they are replaced by the columns their expressions reference.
 					var readColOrds, updateColOrds intsets.Fast
+					var checkColOrds intsets.Fast
 					for j, n := 0, check.ColumnCount(); j < n; j++ {
-						ord := check.ColumnOrdinal(j)
+						mb.addColumnAndVirtualDeps(check.ColumnOrdinal(j), &checkColOrds)
+					}
+					for ord, ok := checkColOrds.Next(0); ok; ord, ok = checkColOrds.Next(ord + 1) {
 						if mb.fetchColIDs[ord] != 0 {
 							readColOrds.Add(ord)
 						}
@@ -1477,6 +1483,44 @@ func (mb *mutationBuilder) genPolicyExpr(
 	}
 	mb.b.factory.Metadata().GetRLSMeta().AddPoliciesUsed(tabMeta.MetaID, policiesUsed, false /* applyFilterExpr */)
 	return scalar
+}
+
+// addColumnAndVirtualDeps adds the column with the given ordinal to colOrds. If
+// the column is a virtual computed column, the columns referenced by its
+// expression are added as well (recursively), since a virtual column is not
+// stored in any column family and its value depends on the families of those
+// columns.
+func (mb *mutationBuilder) addColumnAndVirtualDeps(ord int, colOrds *intsets.Fast) {
+	if colOrds.Contains(ord) {
+		return
+	}
+	colOrds.Add(ord)
+	if !mb.tab.Column(ord).IsVirtualComputed() {
+		return
+	}
+	// The expressions of virtual computed columns are built into the metadata of
+	// the table that the mutation's input scan reads, which for UPSERT is not
+	// mb.tabID. Look it up through the fetch columns.
+	var fetchTabID opt.TableID
+	for _, colID := range mb.fetchColIDs {
+		if colID != 0 {
+			fetchTabID = mb.md.ColumnMeta(colID).Table
+			break
+		}
+	}
+	if fetchTabID == 0 {
+		return
+	}
+	scalar, ok := mb.md.TableMeta(fetchTabID).ComputedColExpr(fetchTabID.ColumnID(ord))
+	if !ok {
+		panic(errors.AssertionFailedf(
+			"expected expression for virtual computed column %d in table metadata", ord))
+	}
+	var sharedProps props.Shared
+	memo.BuildSharedProps(scalar, &sharedProps, mb.b.evalCtx)
+	sharedProps.OuterCols.ForEach(func(colID opt.ColumnID) {
+		mb.addColumnAndVirtualDeps(fetchTabID.ColumnOrdinal(colID), colOrds)
+	})
 }
 
 // getColumnFamilySet gets the set of column families represented in colOrdinals.

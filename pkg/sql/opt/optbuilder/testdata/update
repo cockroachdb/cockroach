@@ -2864,3 +2864,63 @@ update serial_t
       │    └── flags: avoid-full-scan
       └── projections
            └── unique_rowid() [as=a_new:11]
+
+# A check constraint on a virtual computed column depends on the column
+# families of the columns in the computed expression. Under read committed, the
+# update should fail if only some of those families are updated.
+
+exec-ddl
+CREATE TABLE virt_check_fams (
+  id INT PRIMARY KEY,
+  a INT NOT NULL,
+  b INT NOT NULL,
+  c INT AS (a + b) VIRTUAL,
+  CONSTRAINT small CHECK (c < 10),
+  FAMILY f1 (id, a),
+  FAMILY f2 (b)
+)
+----
+
+build isolation=ReadCommitted
+UPDATE virt_check_fams SET a = 6 WHERE id = 1
+----
+error (0A000): unimplemented: multi-column-family check constraints are not yet supported under read committed isolation
+
+build isolation=ReadCommitted
+UPDATE virt_check_fams SET a = 6, b = 1 WHERE id = 1
+----
+update virt_check_fams
+ ├── columns: <none>
+ ├── fetch columns: id:7 a:8 b:9 c:10
+ ├── update-mapping:
+ │    ├── a_new:13 => a:2
+ │    ├── b_new:14 => b:3
+ │    └── c_comp:15 => c:4
+ ├── check columns: check1:16
+ └── project
+      ├── columns: check1:16!null id:7!null a:8!null b:9!null c:10!null crdb_internal_mvcc_timestamp:11 tableoid:12 a_new:13!null b_new:14!null c_comp:15!null
+      ├── project
+      │    ├── columns: c_comp:15!null id:7!null a:8!null b:9!null c:10!null crdb_internal_mvcc_timestamp:11 tableoid:12 a_new:13!null b_new:14!null
+      │    ├── project
+      │    │    ├── columns: a_new:13!null b_new:14!null id:7!null a:8!null b:9!null c:10!null crdb_internal_mvcc_timestamp:11 tableoid:12
+      │    │    ├── select
+      │    │    │    ├── columns: id:7!null a:8!null b:9!null c:10!null crdb_internal_mvcc_timestamp:11 tableoid:12
+      │    │    │    ├── project
+      │    │    │    │    ├── columns: c:10!null id:7!null a:8!null b:9!null crdb_internal_mvcc_timestamp:11 tableoid:12
+      │    │    │    │    ├── scan virt_check_fams
+      │    │    │    │    │    ├── columns: id:7!null a:8!null b:9!null crdb_internal_mvcc_timestamp:11 tableoid:12
+      │    │    │    │    │    ├── computed column expressions
+      │    │    │    │    │    │    └── c:10
+      │    │    │    │    │    │         └── a:8 + b:9
+      │    │    │    │    │    └── flags: avoid-full-scan
+      │    │    │    │    └── projections
+      │    │    │    │         └── a:8 + b:9 [as=c:10]
+      │    │    │    └── filters
+      │    │    │         └── id:7 = 1
+      │    │    └── projections
+      │    │         ├── 6 [as=a_new:13]
+      │    │         └── 1 [as=b_new:14]
+      │    └── projections
+      │         └── a_new:13 + b_new:14 [as=c_comp:15]
+      └── projections
+           └── c_comp:15 < 10 [as=check1:16]
