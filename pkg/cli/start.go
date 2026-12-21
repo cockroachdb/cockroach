@@ -50,6 +50,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/util/sdnotify"
 	"github.com/cockroachdb/cockroach/pkg/util/stop"
 	"github.com/cockroachdb/cockroach/pkg/util/syncutil"
+	"github.com/cockroachdb/cockroach/pkg/util/system"
 	"github.com/cockroachdb/cockroach/pkg/util/sysutil"
 	"github.com/cockroachdb/cockroach/pkg/util/timeutil"
 	"github.com/cockroachdb/cockroach/pkg/util/tracing"
@@ -499,6 +500,7 @@ func runStartInternal(
 	// TODO(bilal): various global settings have already been initialized based on
 	// GOMAXPROCS(0) by now.
 	cgroups.AdjustMaxProcs(ctx)
+	logNUMATopology(ctx)
 
 	fs := cliflagcfg.FlagSetForCmd(cmd)
 
@@ -1611,5 +1613,30 @@ func reportReadinessExternally(ctx context.Context, cmd *cobra.Command, waitForI
 		log.FlushAllSync()
 	}); err != nil {
 		log.Ops.Errorf(ctx, "failed to signal readiness using systemd protocol: %s", err)
+	}
+}
+
+// logNUMATopology introspects the host's NUMA topology on startup (when
+// supported by the OS) and logs it to the OPS channel. If the CockroachDB
+// process is allowed to run across multiple NUMA nodes, it also emits a
+// warning because the Go runtime is not NUMA-aware.
+func logNUMATopology(ctx context.Context) {
+	topo, ok, err := system.GetNUMATopology()
+	if err != nil {
+		log.Dev.Warningf(ctx, "failed to detect NUMA topology: %v", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	log.Ops.Infof(ctx, "detected NUMA topology: %s", redact.Safe(topo.String()))
+	if topo.SpansMultipleNodes() {
+		log.Ops.Warningf(
+			ctx,
+			"process is running across multiple NUMA nodes (%v); "+
+				"the Go runtime is not NUMA-aware and performance may be degraded. "+
+				"Consider pinning CockroachDB to a single NUMA domain",
+			topo.ActiveNodeIDs,
+		)
 	}
 }
