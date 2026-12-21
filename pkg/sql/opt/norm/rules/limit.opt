@@ -211,6 +211,119 @@ $input
     $ordering
 )
 
+# PushLimitIntoProjectJoinLeft pushes an ordered Limit through a Project into
+# the left input of an InnerJoin (including cross joins) or LeftJoin when the
+# Limit's ordering depends on synthesized projection columns (such as
+# `b IS NULL` for NULLS LAST/FIRST) that only reference columns from the left
+# input.
+#
+# Because the pushed Limit sits between the Join and the pushed Project,
+# HoistJoinProjectLeft cannot fire on the rewritten tree, avoiding a
+# normalization cycle. Checking LimitGeMaxRows prevents repeated application.
+[PushLimitIntoProjectJoinLeft, Normalize]
+(Limit
+    (Project
+        $join:(InnerJoin | LeftJoin
+                $left:* & ^(HasOuterCols $left)
+                $right:*
+                $on:*
+                $private:*
+            ) &
+            (JoinPreservesLeftRowsOrIsCrossJoin $join $on)
+        $projections:*
+        $passthrough:*
+    )
+    $limitExpr:(Const $limit:*) &
+        (IsPositiveInt $limit) &
+        (CanRepresentMaxRows $limit) &
+        ^(LimitGeMaxRows $limit $left)
+    $ordering:* &
+        ^(OrderingCanProjectCols $ordering (OutputCols $join)) &
+        (Let
+            ($pushed $remaining $ok):(SplitOrderingProjectionsForInput
+                $left
+                $projections
+                $ordering
+            )
+            $ok
+        )
+)
+=>
+(Limit
+    (Project
+        ((OpName $join)
+            (Limit
+                (Project $left $pushed (OutputCols $left))
+                $limitExpr
+                (PruneOrdering
+                    $ordering
+                    (UnionCols (OutputCols $left) (ProjectionCols $pushed))
+                )
+            )
+            (MaybeLimitCrossJoinOtherInput $join $right $on $limitExpr $limit)
+            $on
+            $private
+        )
+        $remaining
+        (UnionCols $passthrough (ProjectionCols $pushed))
+    )
+    $limitExpr
+    $ordering
+)
+
+# PushLimitIntoProjectJoinRight mirrors PushLimitIntoProjectJoinLeft for the
+# right input of an InnerJoin (including cross joins).
+[PushLimitIntoProjectJoinRight, Normalize]
+(Limit
+    (Project
+        $join:(InnerJoin
+                $left:*
+                $right:* & ^(HasOuterCols $right)
+                $on:*
+                $private:*
+            ) &
+            (JoinPreservesRightRowsOrIsCrossJoin $join $on)
+        $projections:*
+        $passthrough:*
+    )
+    $limitExpr:(Const $limit:*) &
+        (IsPositiveInt $limit) &
+        (CanRepresentMaxRows $limit) &
+        ^(LimitGeMaxRows $limit $right)
+    $ordering:* &
+        ^(OrderingCanProjectCols $ordering (OutputCols $join)) &
+        (Let
+            ($pushed $remaining $ok):(SplitOrderingProjectionsForInput
+                $right
+                $projections
+                $ordering
+            )
+            $ok
+        )
+)
+=>
+(Limit
+    (Project
+        ((OpName $join)
+            (MaybeLimitCrossJoinOtherInput $join $left $on $limitExpr $limit)
+            (Limit
+                (Project $right $pushed (OutputCols $right))
+                $limitExpr
+                (PruneOrdering
+                    $ordering
+                    (UnionCols (OutputCols $right) (ProjectionCols $pushed))
+                )
+            )
+            $on
+            $private
+        )
+        $remaining
+        (UnionCols $passthrough (ProjectionCols $pushed))
+    )
+    $limitExpr
+    $ordering
+)
+
 # FoldLimits replaces a Limit on top of a Limit with a single Limit operator
 # when the outer limit value is smaller than or equal to the inner limit value
 # and the inner ordering implies the outer ordering. Note: the case when the
