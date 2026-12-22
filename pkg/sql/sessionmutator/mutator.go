@@ -1124,6 +1124,10 @@ func (m *SessionDataMutator) SetOptimizerUseImprovedHoistJoinProject(val bool) {
 	m.Data.OptimizerUseImprovedHoistJoinProject = val
 }
 
+func (m *SessionDataMutator) SetOptimizerUseImprovedHistogramPropagation(val bool) {
+	m.Data.OptimizerUseImprovedHistogramPropagation = val
+}
+
 func (m *SessionDataMutator) SetOptimizerClampLowHistogramSelectivity(val bool) {
 	m.Data.OptimizerClampLowHistogramSelectivity = val
 }

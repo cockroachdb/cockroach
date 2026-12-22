@@ -164,6 +164,7 @@ var sessionVarDescriptions = map[string]string{
 	"optimizer_use_improved_computed_column_filters_derivation":       "Enables the optimizer to derive filters on computed columns in more cases beyond simple single-column equations.",
 	"optimizer_use_improved_disjunction_stats":                        "Controls whether the optimizer should use improved statistics calculations for disjunctive filters.",
 	"optimizer_use_improved_distinct_on_limit_hint_costing":           "Controls whether the optimizer should use an improved costing estimate for DistinctOn operators with limit hints.",
+	"optimizer_use_improved_histogram_propagation":                    "Controls whether the optimizer propagates histograms through Project and other pass-through operators.",
 	"optimizer_use_improved_hoist_join_project":                       "Controls whether the optimizer uses an improved rule for hoisting projections out of joins.",
 	"optimizer_use_improved_join_elimination":                         "Allows the optimizer to eliminate joins in more cases by remapping columns from eliminated joins to equivalent columns.",
 	"optimizer_use_improved_multi_column_selectivity_estimate":        "Controls whether the optimizer should use an improved selectivity estimate for multi-column predicates.",

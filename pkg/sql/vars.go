@@ -4900,6 +4900,26 @@ var varGen = map[string]sessionVar{
 	},
 
 	// CockroachDB extension.
+	`optimizer_use_improved_histogram_propagation`: {
+		Description:  sessionVarDescriptions["optimizer_use_improved_histogram_propagation"],
+		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_use_improved_histogram_propagation`),
+		Set: func(_ context.Context, m sessionmutator.SessionDataMutator, s string) error {
+			b, err := paramparse.ParseBoolVar("optimizer_use_improved_histogram_propagation", s)
+			if err != nil {
+				return err
+			}
+			m.SetOptimizerUseImprovedHistogramPropagation(b)
+			return nil
+		},
+		Get: func(evalCtx *extendedEvalContext, _ *kv.Txn) (string, error) {
+			return formatBoolAsPostgresSetting(
+				evalCtx.SessionData().OptimizerUseImprovedHistogramPropagation,
+			), nil
+		},
+		GlobalDefault: globalTrue,
+	},
+
+	// CockroachDB extension.
 	`optimizer_use_improved_hoist_join_project`: {
 		Description:  sessionVarDescriptions["optimizer_use_improved_hoist_join_project"],
 		GetStringVal: makePostgresBoolGetStringValFn(`optimizer_use_improved_hoist_join_project`),

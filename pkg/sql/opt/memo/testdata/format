@@ -442,6 +442,8 @@ project
  │         │    ├── columns: t.public.t.a:1(int) t.public.t.b:2(int!null) t.public.t.k:3(int!null)
  │         │    ├── immutable
  │         │    ├── stats: [rows=333.333, distinct(1)=39.9984, null(1)=0, distinct(2)=40, null(2)=0]
+ │         │    │   histogram(1)=  0  0  33.333 33.333 33.333 33.333 33.333 66.667 33.333 66.667
+ │         │    │                <--- 0 -------- 100 --------- 200 --------- 300 --------- 400 -
  │         │    ├── cost: 1098.65
  │         │    ├── cost-flags: unbounded-cardinality
  │         │    ├── key: (3)
