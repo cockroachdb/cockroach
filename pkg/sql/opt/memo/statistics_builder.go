@@ -1147,7 +1147,7 @@ func (sb *statisticsBuilder) colStatSelect(
 	relProps := sel.Relational()
 	s := relProps.Statistics()
 	inputStats := sel.Input.Relational().Statistics()
-	colStat := sb.copyColStatFromChild(colSet, sel, s)
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, sel, relProps, s)
 
 	// It's not safe to use s.Selectivity, because it's possible that some of the
 	// filter conditions were pushed down into the input after s.Selectivity
@@ -1246,6 +1246,9 @@ func (sb *statisticsBuilder) colStatProject(
 		} else {
 			colStat.NullCount = inputColStat.NullCount
 		}
+		if reqSynthCols.Empty() {
+			sb.maybeCopyHistogram(relProps, colStat, inputColStat)
+		}
 	} else {
 		// There are no columns in this expression, so it must be a constant.
 		colStat.DistinctCount = 1
@@ -1308,7 +1311,7 @@ func (sb *statisticsBuilder) colStatInvertedFilter(
 	relProps := invFilter.Relational()
 	s := relProps.Statistics()
 	inputStats := invFilter.Input.Relational().Statistics()
-	colStat := sb.copyColStatFromChild(colSet, invFilter, s)
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, invFilter, relProps, s)
 
 	if s.Selectivity != props.OneSelectivity {
 		colStat.ApplySelectivity(s.Selectivity, inputStats.RowCount)
@@ -1904,8 +1907,9 @@ func (sb *statisticsBuilder) colStatIndexJoin(
 
 	// Some of the requested columns may be from the input index.
 	reqInputCols := colSet.Intersection(inputCols)
+	var inputColStat *props.ColumnStatistic
 	if !reqInputCols.Empty() {
-		inputColStat := sb.colStatFromChild(reqInputCols, join, 0 /* childIdx */)
+		inputColStat = sb.colStatFromChild(reqInputCols, join, 0 /* childIdx */)
 		colStat.DistinctCount = inputColStat.DistinctCount
 		colStat.NullCount = inputColStat.NullCount
 	}
@@ -1934,6 +1938,12 @@ func (sb *statisticsBuilder) colStatIndexJoin(
 		f1 := lookupColStat.NullCount / inputStats.RowCount
 		f2 := colStat.NullCount / inputStats.RowCount
 		colStat.NullCount = inputStats.RowCount * f1 * f2
+
+		if reqInputCols.Empty() {
+			sb.maybeCopyHistogram(relProps, colStat, &lookupColStat)
+		}
+	} else if inputColStat != nil {
+		sb.maybeCopyHistogram(relProps, colStat, inputColStat)
 	}
 
 	if colSet.Intersects(relProps.NotNullCols) {
@@ -2136,8 +2146,13 @@ func (sb *statisticsBuilder) colStatGroupBy(
 		colStat.DistinctCount = inputColStat.DistinctCount
 	} else {
 		// Make a copy so we don't modify the original
-		colStat = sb.copyColStatFromChild(colSet, groupNode, s)
+		colStat = sb.copyColStatFromChildWithHistogram(colSet, groupNode, relProps, s)
 		inputColStat = sb.colStatFromChild(colSet, groupNode, 0 /* childIdx */)
+		if colStat.Histogram != nil {
+			inputStats := sb.statsFromChild(groupNode, 0 /* childIdx */)
+			selectivity := props.MakeSelectivityFromFraction(s.RowCount, inputStats.RowCount)
+			colStat.Histogram = colStat.Histogram.ApplySelectivity(selectivity)
+		}
 
 		if groupingPrivate.ErrorOnDup != "" && colSet.Equals(groupingColSet) {
 			// If any input group has more than one row, then the distinct operator
@@ -2418,7 +2433,7 @@ func (sb *statisticsBuilder) colStatLimit(
 	relProps := limit.Relational()
 	s := relProps.Statistics()
 	inputStats := limit.Input.Relational().Statistics()
-	colStat := sb.copyColStatFromChild(colSet, limit, s)
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, limit, relProps, s)
 
 	// Scale distinct count based on the selectivity of the limit operation.
 	colStat.ApplySelectivity(s.Selectivity, inputStats.RowCount)
@@ -2456,7 +2471,7 @@ func (sb *statisticsBuilder) colStatTopK(colSet opt.ColSet, topK *TopKExpr) *pro
 	relProps := topK.Relational()
 	s := relProps.Statistics()
 	inputStats := topK.Input.Relational().Statistics()
-	colStat := sb.copyColStatFromChild(colSet, topK, s)
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, topK, relProps, s)
 
 	// Scale distinct count based on the selectivity of the topK operation.
 	colStat.ApplySelectivity(s.Selectivity, inputStats.RowCount)
@@ -2501,7 +2516,7 @@ func (sb *statisticsBuilder) colStatOffset(
 	relProps := offset.Relational()
 	s := relProps.Statistics()
 	inputStats := offset.Input.Relational().Statistics()
-	colStat := sb.copyColStatFromChild(colSet, offset, s)
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, offset, relProps, s)
 
 	// Scale distinct count based on the selectivity of the offset operation.
 	colStat.ApplySelectivity(s.Selectivity, inputStats.RowCount)
@@ -2578,6 +2593,7 @@ func (sb *statisticsBuilder) colStatOrdinality(
 	} else {
 		colStat.DistinctCount = inputColStat.DistinctCount
 		colStat.NullCount = inputColStat.NullCount
+		sb.maybeCopyHistogram(relProps, colStat, inputColStat)
 	}
 
 	if colSet.Intersects(relProps.NotNullCols) {
@@ -2644,6 +2660,7 @@ func (sb *statisticsBuilder) colStatWindow(
 		inputColStat := sb.colStatFromChild(colSet, window, 0 /* childIdx */)
 		colStat.DistinctCount = inputColStat.DistinctCount
 		colStat.NullCount = inputColStat.NullCount
+		sb.maybeCopyHistogram(relProps, colStat, inputColStat)
 	}
 
 	if colSet.Intersects(relProps.NotNullCols) {
@@ -2711,8 +2728,9 @@ func (sb *statisticsBuilder) colStatProjectSet(
 
 	// Some of the requested columns may be from the input.
 	reqInputCols := colSet.Intersection(inputCols)
+	var inputColStat *props.ColumnStatistic
 	if !reqInputCols.Empty() {
-		inputColStat := sb.colStatFromChild(reqInputCols, projectSet, 0 /* childIdx */)
+		inputColStat = sb.colStatFromChild(reqInputCols, projectSet, 0 /* childIdx */)
 		colStat.DistinctCount = inputColStat.DistinctCount
 		colStat.NullCount = inputColStat.NullCount * (s.RowCount / inputStats.RowCount)
 	}
@@ -2720,6 +2738,9 @@ func (sb *statisticsBuilder) colStatProjectSet(
 	// Other requested columns may be from the output columns of the zip.
 	zipCols := projectSet.Zip.OutputCols()
 	reqZipCols := colSet.Difference(inputCols).Intersection(zipCols)
+	if reqZipCols.Empty() && inputColStat != nil {
+		sb.maybeCopyHistogram(projectSet.Relational(), colStat, inputColStat)
+	}
 	if !reqZipCols.Empty() {
 		// Calculate the distinct count and null count for the zip columns
 		// after the cross join has been applied.
@@ -2891,14 +2912,10 @@ func (sb *statisticsBuilder) buildLock(lock *LockExpr, relProps *props.Relationa
 }
 
 func (sb *statisticsBuilder) colStatLock(colSet opt.ColSet, lock *LockExpr) *props.ColumnStatistic {
-	s := lock.Relational().Statistics()
+	relProps := lock.Relational()
+	s := relProps.Statistics()
 
-	inColStat := sb.colStatFromChild(colSet, lock, 0 /* childIdx */)
-
-	// Construct colstat using the corresponding input stats.
-	colStat, _ := s.ColStats.Add(colSet)
-	colStat.DistinctCount = inColStat.DistinctCount
-	colStat.NullCount = inColStat.NullCount
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, lock, relProps, s)
 	sb.finalizeFromRowCountAndDistinctCounts(colStat, s)
 	return colStat
 }
@@ -2985,14 +3002,10 @@ func (sb *statisticsBuilder) buildVectorMutationSearch(
 func (sb *statisticsBuilder) colStatVectorMutationSearch(
 	colSet opt.ColSet, search *VectorMutationSearchExpr,
 ) *props.ColumnStatistic {
-	s := search.Relational().Statistics()
+	relProps := search.Relational()
+	s := relProps.Statistics()
 
-	inColStat := sb.colStatFromChild(colSet, search, 0 /* childIdx */)
-
-	// Construct colstat using the corresponding input stats.
-	colStat, _ := s.ColStats.Add(colSet)
-	colStat.DistinctCount = inColStat.DistinctCount
-	colStat.NullCount = inColStat.NullCount
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, search, relProps, s)
 	sb.finalizeFromRowCountAndDistinctCounts(colStat, s)
 	return colStat
 }
@@ -3019,14 +3032,10 @@ func (sb *statisticsBuilder) buildBarrier(barrier *BarrierExpr, relProps *props.
 func (sb *statisticsBuilder) colStatBarrier(
 	colSet opt.ColSet, barrier *BarrierExpr,
 ) *props.ColumnStatistic {
-	s := barrier.Relational().Statistics()
+	relProps := barrier.Relational()
+	s := relProps.Statistics()
 
-	inColStat := sb.colStatFromChild(colSet, barrier, 0 /* childIdx */)
-
-	// Construct colstat using the corresponding input stats.
-	colStat, _ := s.ColStats.Add(colSet)
-	colStat.DistinctCount = inColStat.DistinctCount
-	colStat.NullCount = inColStat.NullCount
+	colStat := sb.copyColStatFromChildWithHistogram(colSet, barrier, relProps, s)
 	sb.finalizeFromRowCountAndDistinctCounts(colStat, s)
 	return colStat
 }
@@ -3113,6 +3122,32 @@ func (sb *statisticsBuilder) copyColStatFromChild(
 ) *props.ColumnStatistic {
 	childColStat := sb.colStatFromChild(colSet, e, 0 /* childIdx */)
 	return sb.copyColStat(colSet, s, childColStat)
+}
+
+// copyColStatFromChildWithHistogram copies the column statistic from child 0
+// and propagates its histogram when improved histogram propagation is enabled.
+func (sb *statisticsBuilder) copyColStatFromChildWithHistogram(
+	colSet opt.ColSet, e RelExpr, relProps *props.Relational, s *props.Statistics,
+) *props.ColumnStatistic {
+	childColStat := sb.colStatFromChild(colSet, e, 0 /* childIdx */)
+	colStat := sb.copyColStat(colSet, s, childColStat)
+	sb.maybeCopyHistogram(relProps, colStat, childColStat)
+	return colStat
+}
+
+// maybeCopyHistogram propagates inputColStat.Histogram to colStat when
+// improved histogram propagation is enabled, colStat covers a single column,
+// and the operator is eligible to retain a histogram.
+func (sb *statisticsBuilder) maybeCopyHistogram(
+	relProps *props.Relational,
+	colStat *props.ColumnStatistic,
+	inputColStat *props.ColumnStatistic,
+) {
+	if sb.evalCtx.SessionData().OptimizerUseImprovedHistogramPropagation &&
+		colStat.Cols.Len() == 1 &&
+		sb.shouldUseHistogram(relProps) {
+		colStat.Histogram = inputColStat.Histogram
+	}
 }
 
 // ensureColStat creates a column statistic for column "col" if it doesn't

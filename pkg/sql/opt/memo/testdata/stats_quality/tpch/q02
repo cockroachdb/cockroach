@@ -190,6 +190,8 @@ project
       │    │         │    │    │    │    │    │    ├── save-table-name: q2_select_14
       │    │         │    │    │    │    │    │    ├── columns: r_regionkey:34(int!null) r_name:35(char!null)
       │    │         │    │    │    │    │    │    ├── stats: [rows=1, distinct(34)=1, null(34)=0, distinct(35)=1, null(35)=0]
+      │    │         │    │    │    │    │    │    │   histogram(34)=  0 0.2 0 0.2 0 0.2 0 0.2 0 0.2
+      │    │         │    │    │    │    │    │    │                 <--- 0 --- 1 --- 2 --- 3 --- 4
       │    │         │    │    │    │    │    │    │   histogram(35)=  0     1
       │    │         │    │    │    │    │    │    │                 <--- 'EUROPE'
       │    │         │    │    │    │    │    │    ├── key: (34)
@@ -249,6 +251,8 @@ project
       │    │         │    │    │    │    │    │    ├── save-table-name: q2_select_20
       │    │         │    │    │    │    │    │    ├── columns: r_regionkey:61(int!null) r_name:62(char!null)
       │    │         │    │    │    │    │    │    ├── stats: [rows=1, distinct(61)=1, null(61)=0, distinct(62)=1, null(62)=0]
+      │    │         │    │    │    │    │    │    │   histogram(61)=  0 0.2 0 0.2 0 0.2 0 0.2 0 0.2
+      │    │         │    │    │    │    │    │    │                 <--- 0 --- 1 --- 2 --- 3 --- 4
       │    │         │    │    │    │    │    │    │   histogram(62)=  0     1
       │    │         │    │    │    │    │    │    │                 <--- 'EUROPE'
       │    │         │    │    │    │    │    │    ├── key: (61)

@@ -332,3 +332,127 @@ project
       │    └── b:2 [type=int]
       └── filters
            └── false [type=bool, constraints=(contradiction; tight)]
+
+# Test histogram propagation through Project and other pass-through operators
+# (#172399).
+exec-ddl
+CREATE TABLE hist_t (k INT PRIMARY KEY, x INT, y INT)
+----
+
+exec-ddl
+ALTER TABLE hist_t INJECT STATISTICS '[
+  {
+    "columns": ["k"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 10000,
+    "distinct_count": 10000
+  },
+  {
+    "columns": ["y"],
+    "created_at": "2018-01-01 1:00:00.00000+00:00",
+    "row_count": 10000,
+    "distinct_count": 100,
+    "histo_col_type": "INT8",
+    "histo_buckets": [
+      {"num_eq": 100, "num_range": 0, "distinct_range": 0, "upper_bound": "0"},
+      {"num_eq": 900, "num_range": 8900, "distinct_range": 90, "upper_bound": "100"},
+      {"num_eq": 50, "num_range": 50, "distinct_range": 8, "upper_bound": "1000"}
+    ]
+  }
+]'
+----
+
+# Pass-through column y retains its histogram through Project, while synthesized
+# column z = x + 1 does not inherit a histogram.
+build colstat=3 colstat=6
+SELECT x + 1 AS z, y FROM hist_t
+----
+project
+ ├── columns: z:6(int) y:3(int)
+ ├── immutable
+ ├── stats: [rows=10000, distinct(3)=100, null(3)=0, distinct(6)=1000, null(6)=0]
+ │   histogram(3)=  0 100 8900  900  50   50
+ │                <--- 0 ------ 100 ---- 1000
+ ├── scan hist_t
+ │    ├── columns: k:1(int!null) x:2(int) y:3(int) crdb_internal_mvcc_timestamp:4(decimal) tableoid:5(oid)
+ │    ├── stats: [rows=10000, distinct(2)=1000, null(2)=100, distinct(3)=100, null(3)=0]
+ │    │   histogram(3)=  0 100 8900  900  50   50
+ │    │                <--- 0 ------ 100 ---- 1000
+ │    ├── key: (1)
+ │    └── fd: (1)-->(2-5)
+ └── projections
+      └── x:2 + 1 [as=z:6, type=int, outer=(2), immutable]
+
+# Filter above a Project uses the propagated histogram on y (estimated ~50 rows
+# instead of distinct-count fallback).
+build
+SELECT * FROM (SELECT x + 1 AS z, y FROM hist_t) WHERE y > 500
+----
+select
+ ├── columns: z:6(int) y:3(int!null)
+ ├── immutable
+ ├── stats: [rows=77.7531, distinct(3)=5.44049, null(3)=0]
+ │   histogram(3)=  0   0   27.753   50
+ │                <--- 500 -------- 1000
+ ├── project
+ │    ├── columns: z:6(int) y:3(int)
+ │    ├── immutable
+ │    ├── stats: [rows=10000, distinct(3)=100, null(3)=0]
+ │    │   histogram(3)=  0 100 8900  900  50   50
+ │    │                <--- 0 ------ 100 ---- 1000
+ │    ├── scan hist_t
+ │    │    ├── columns: k:1(int!null) x:2(int) y:3(int) crdb_internal_mvcc_timestamp:4(decimal) tableoid:5(oid)
+ │    │    ├── stats: [rows=10000, distinct(3)=100, null(3)=0]
+ │    │    │   histogram(3)=  0 100 8900  900  50   50
+ │    │    │                <--- 0 ------ 100 ---- 1000
+ │    │    ├── key: (1)
+ │    │    └── fd: (1)-->(2-5)
+ │    └── projections
+ │         └── x:2 + 1 [as=z:6, type=int, outer=(2), immutable]
+ └── filters
+      └── y:3 > 500 [type=bool, outer=(3), constraints=(/3: [/501 - ]; tight)]
+
+# Disabling optimizer_use_improved_histogram_propagation drops the histogram at
+# the Project boundary.
+build colstat=3 set=(optimizer_use_improved_histogram_propagation=false)
+SELECT x + 1 AS z, y FROM hist_t
+----
+project
+ ├── columns: z:6(int) y:3(int)
+ ├── immutable
+ ├── stats: [rows=10000, distinct(3)=100, null(3)=0]
+ ├── scan hist_t
+ │    ├── columns: k:1(int!null) x:2(int) y:3(int) crdb_internal_mvcc_timestamp:4(decimal) tableoid:5(oid)
+ │    ├── stats: [rows=10000, distinct(3)=100, null(3)=0]
+ │    │   histogram(3)=  0 100 8900  900  50   50
+ │    │                <--- 0 ------ 100 ---- 1000
+ │    ├── key: (1)
+ │    └── fd: (1)-->(2-5)
+ └── projections
+      └── x:2 + 1 [as=z:6, type=int, outer=(2), immutable]
+
+# Pass-through column y retains a scaled histogram through Limit.
+build colstat=3
+SELECT y FROM hist_t LIMIT 1000
+----
+limit
+ ├── columns: y:3(int)
+ ├── cardinality: [0 - 1000]
+ ├── stats: [rows=1000, distinct(3)=99.9973, null(3)=0]
+ │   histogram(3)=  0 10  890  90   5   5
+ │                <--- 0 ----- 100 --- 1000
+ ├── project
+ │    ├── columns: y:3(int)
+ │    ├── stats: [rows=10000, distinct(3)=100, null(3)=0]
+ │    │   histogram(3)=  0 100 8900  900  50   50
+ │    │                <--- 0 ------ 100 ---- 1000
+ │    ├── limit hint: 1000.00
+ │    └── scan hist_t
+ │         ├── columns: k:1(int!null) x:2(int) y:3(int) crdb_internal_mvcc_timestamp:4(decimal) tableoid:5(oid)
+ │         ├── stats: [rows=10000, distinct(3)=100, null(3)=0]
+ │         │   histogram(3)=  0 100 8900  900  50   50
+ │         │                <--- 0 ------ 100 ---- 1000
+ │         ├── key: (1)
+ │         ├── fd: (1)-->(2-5)
+ │         └── limit hint: 1000.00
+ └── 1000 [type=int]

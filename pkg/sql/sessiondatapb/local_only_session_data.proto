@@ -845,6 +845,10 @@ message LocalOnlySessionData {
   // returned by the resource group name cache. It is zero when no group is
   // set. See ResourceGroupName for how it is used.
   uint64 resource_group_id = 212 [(gogoproto.customname) = "ResourceGroupID"];
+  // OptimizerUseImprovedHistogramPropagation, when true, propagates histograms
+  // for pass-through single columns through Project and other pass-through
+  // relational operators in the statistics builder.
+  bool optimizer_use_improved_histogram_propagation = 213;
 
   ///////////////////////////////////////////////////////////////////////////
   // WARNING: consider whether a session parameter you're adding needs to  //

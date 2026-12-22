@@ -604,6 +604,11 @@ func TestMemoIsStale(t *testing.T) {
 	evalCtx.SessionData().OptimizerUseImprovedHoistJoinProject = false
 	notStale()
 
+	evalCtx.SessionData().OptimizerUseImprovedHistogramPropagation = true
+	stale()
+	evalCtx.SessionData().OptimizerUseImprovedHistogramPropagation = false
+	notStale()
+
 	evalCtx.SessionData().OptimizerClampLowHistogramSelectivity = true
 	stale()
 	evalCtx.SessionData().OptimizerClampLowHistogramSelectivity = false
