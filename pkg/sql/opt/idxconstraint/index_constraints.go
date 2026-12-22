@@ -876,6 +876,85 @@ func (c *indexConstraintCtx) makeSpansForAnd(
 		tight = tight && filterTight
 		out.IntersectWith(c.ctx, c.evalCtx, &exprConstraint)
 	}
+
+	// Attempt to intersect single-column tight constraints across conjuncts for
+	// columns referenced by computed columns (e.g. a >= 1 AND a < 5 on a
+	// hash-sharded index) so CombineComputedColFilters can fold small discrete
+	// ranges into exact computed-column spans (e.g. only the needed buckets).
+	if !c.skipComputedColPredDerivation &&
+		c.evalCtx.SessionData().OptimizerUseImprovedComputedColumnFiltersDerivation &&
+		c.computedColSet.Intersects(c.keyCols) &&
+		c.computedColInSuffix(offset) {
+		type colGroup struct {
+			combined *constraint.Constraint
+			indices  []int
+		}
+		var groups map[opt.ColumnID]*colGroup
+		for i := range filters {
+			cs, isTight := memo.BuildConstraints(
+				c.ctx, filters[i].Condition, c.md, c.evalCtx, true, /* skipExtraConstraints */
+			)
+			if !isTight || cs.Length() != 1 {
+				continue
+			}
+			con := cs.Constraint(0)
+			if con.Columns.Count() != 1 {
+				continue
+			}
+			colID := con.Columns.Get(0).ID()
+			if !c.colsInComputedColsExpressions.Contains(colID) {
+				continue
+			}
+			if groups == nil {
+				groups = make(map[opt.ColumnID]*colGroup)
+			}
+			g, exists := groups[colID]
+			if !exists {
+				groups[colID] = &colGroup{combined: con, indices: []int{i}}
+			} else {
+				g.combined.IntersectWith(c.ctx, c.evalCtx, con)
+				g.indices = append(g.indices, i)
+			}
+		}
+		for _, g := range groups {
+			if len(g.indices) < 2 || g.combined.IsContradiction() || g.combined.IsUnconstrained() {
+				continue
+			}
+			disjunctions := norm.CombineComputedColFilters(
+				c.computedCols,
+				c.keyCols,
+				c.colsInComputedColsExpressions,
+				g.combined,
+				c.factory,
+			)
+			if len(disjunctions) == 0 {
+				continue
+			}
+			origSkip := c.skipComputedColPredDerivation
+			c.skipComputedColPredDerivation = true
+			var derivedConstraint constraint.Constraint
+			derivedTight := c.binaryMergeSpansForOr(offset, disjunctions, &derivedConstraint)
+			c.skipComputedColPredDerivation = origSkip
+
+			out.IntersectWith(c.ctx, c.evalCtx, &derivedConstraint)
+			if derivedTight {
+				for _, idx := range g.indices {
+					tightDeltaMap.Set(idx, 0)
+				}
+			}
+		}
+		if len(groups) > 0 && !tight {
+			allTight := true
+			for i := range filters {
+				if _, ok := tightDeltaMap.Get(i); !ok {
+					allTight = false
+					break
+				}
+			}
+			tight = allTight
+		}
+	}
+
 	if out.IsUnconstrained() {
 		return tight
 	}

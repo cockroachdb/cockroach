@@ -14515,3 +14515,120 @@ project
       │    └── [/5 - /5]
       ├── key: (1)
       └── fd: (1)-->(2)
+
+
+# Regression tests for #147188: tighten constraints on small discrete integer
+# range scans of hash-sharded indexes to only the necessary buckets.
+exec-ddl
+CREATE TABLE t147188 (
+  a INT NOT NULL,
+  b INT,
+  shard INT4 AS (mod(fnv32(crdb_internal.datums_to_bytes(a)), 16)) STORED CHECK (shard IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)),
+  PRIMARY KEY (shard, a)
+)
+----
+
+# Exact #147188 repro: a >= 1 AND a < 5 should only scan the 4 necessary buckets.
+opt
+SELECT * FROM t147188 WHERE a >= 1 AND a < 5
+----
+scan t147188
+ ├── columns: a:1!null b:2 shard:3!null
+ ├── constraint: /3/1
+ │    ├── [/3/4 - /3/4]
+ │    ├── [/4/3 - /4/3]
+ │    ├── [/5/2 - /5/2]
+ │    └── [/6/1 - /6/1]
+ ├── cardinality: [0 - 4]
+ ├── key: (1)
+ └── fd: (1,3)-->(2), (1)-->(3)
+
+# BETWEEN with exclusion (a != 3) should only scan the 3 necessary buckets.
+opt
+SELECT * FROM t147188 WHERE a BETWEEN 1 AND 4 AND a != 3
+----
+scan t147188
+ ├── columns: a:1!null b:2 shard:3!null
+ ├── constraint: /3/1
+ │    ├── [/3/4 - /3/4]
+ │    ├── [/5/2 - /5/2]
+ │    └── [/6/1 - /6/1]
+ ├── cardinality: [0 - 3]
+ ├── key: (1)
+ └── fd: (1,3)-->(2), (1)-->(3)
+
+# Extra filter on a non-key column should still tighten the scan to the 4 buckets.
+opt
+SELECT * FROM t147188 WHERE a >= 1 AND a < 5 AND b = 99
+----
+select
+ ├── columns: a:1!null b:2!null shard:3!null
+ ├── cardinality: [0 - 4]
+ ├── key: (1)
+ ├── fd: ()-->(2), (1)-->(3)
+ ├── scan t147188
+ │    ├── columns: a:1!null b:2 shard:3!null
+ │    ├── constraint: /3/1
+ │    │    ├── [/3/4 - /3/4]
+ │    │    ├── [/4/3 - /4/3]
+ │    │    ├── [/5/2 - /5/2]
+ │    │    └── [/6/1 - /6/1]
+ │    ├── cardinality: [0 - 4]
+ │    ├── key: (1)
+ │    └── fd: (1,3)-->(2), (1)-->(3)
+ └── filters
+      └── b:2 = 99 [outer=(2), constraints=(/2: [/99 - /99]; tight), fd=()-->(2)]
+
+# Large range exceeding maxComputedColDiscreteRangeKeys should not expand.
+opt
+SELECT * FROM t147188 WHERE a >= 1 AND a < 1000
+----
+scan t147188
+ ├── columns: a:1!null b:2 shard:3!null
+ ├── constraint: /3/1
+ │    ├── [/0/1 - /0/999]
+ │    ├── [/1/1 - /1/999]
+ │    ├── [/2/1 - /2/999]
+ │    ├── [/3/1 - /3/999]
+ │    ├── [/4/1 - /4/999]
+ │    ├── [/5/1 - /5/999]
+ │    ├── [/6/1 - /6/999]
+ │    ├── [/7/1 - /7/999]
+ │    ├── [/8/1 - /8/999]
+ │    ├── [/9/1 - /9/999]
+ │    ├── [/10/1 - /10/999]
+ │    ├── [/11/1 - /11/999]
+ │    ├── [/12/1 - /12/999]
+ │    ├── [/13/1 - /13/999]
+ │    ├── [/14/1 - /14/999]
+ │    └── [/15/1 - /15/999]
+ ├── cardinality: [0 - 999]
+ ├── key: (1)
+ └── fd: (1,3)-->(2), (1)-->(3)
+
+# Disabling improved computed column filter derivation falls back to all 16 buckets.
+opt set=optimizer_use_improved_computed_column_filters_derivation=false
+SELECT * FROM t147188 WHERE a >= 1 AND a < 5
+----
+scan t147188
+ ├── columns: a:1!null b:2 shard:3!null
+ ├── constraint: /3/1
+ │    ├── [/0/1 - /0/4]
+ │    ├── [/1/1 - /1/4]
+ │    ├── [/2/1 - /2/4]
+ │    ├── [/3/1 - /3/4]
+ │    ├── [/4/1 - /4/4]
+ │    ├── [/5/1 - /5/4]
+ │    ├── [/6/1 - /6/4]
+ │    ├── [/7/1 - /7/4]
+ │    ├── [/8/1 - /8/4]
+ │    ├── [/9/1 - /9/4]
+ │    ├── [/10/1 - /10/4]
+ │    ├── [/11/1 - /11/4]
+ │    ├── [/12/1 - /12/4]
+ │    ├── [/13/1 - /13/4]
+ │    ├── [/14/1 - /14/4]
+ │    └── [/15/1 - /15/4]
+ ├── cardinality: [0 - 4]
+ ├── key: (1)
+ └── fd: (1,3)-->(2), (1)-->(3)

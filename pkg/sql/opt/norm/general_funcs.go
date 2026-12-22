@@ -6,6 +6,8 @@
 package norm
 
 import (
+	"math"
+
 	"github.com/cockroachdb/apd/v3"
 	"github.com/cockroachdb/cockroach/pkg/sql/opt"
 	"github.com/cockroachdb/cockroach/pkg/sql/opt/cat"
@@ -1229,6 +1231,66 @@ func (c *CustomFuncs) tryFoldComputedCol(
 // Also note that `CombineComputedColFilters` must only be called on a tight
 // constraint. It is up to the caller to test whether the constraint is tight
 // before calling this function.
+// maxComputedColDiscreteRangeKeys caps the total number of discrete integer
+// values expanded across spans in CombineComputedColFilters so large range
+// queries (e.g. a >= 1 AND a < 1000000) do not explode into huge disjunctions.
+const maxComputedColDiscreteRangeKeys = 64
+
+// expandDiscreteIntSpan extracts the inclusive [lo, hi] int64 range of a
+// single-column bounded integer span. It returns ok=false if the span is not a
+// bounded single-column DInt span or is empty.
+func expandDiscreteIntSpan(
+	cons *constraint.Constraint, span *constraint.Span,
+) (colID opt.ColumnID, colTyp *types.T, lo, hi int64, ok bool) {
+	if cons.Columns.Count() != 1 || span.StartKey().IsEmpty() || span.EndKey().IsEmpty() {
+		return 0, nil, 0, 0, false
+	}
+	startDatum := span.StartKey().Value(0)
+	endDatum := span.EndKey().Value(0)
+	startInt, ok1 := startDatum.(*tree.DInt)
+	endInt, ok2 := endDatum.(*tree.DInt)
+	if !ok1 || !ok2 {
+		return 0, nil, 0, 0, false
+	}
+
+	col := cons.Columns.Get(0)
+	sVal := int64(*startInt)
+	eVal := int64(*endInt)
+	if col.Descending() {
+		if span.StartBoundary() == constraint.ExcludeBoundary {
+			if sVal == math.MinInt64 {
+				return 0, nil, 0, 0, false
+			}
+			sVal--
+		}
+		if span.EndBoundary() == constraint.ExcludeBoundary {
+			if eVal == math.MaxInt64 {
+				return 0, nil, 0, 0, false
+			}
+			eVal++
+		}
+		lo, hi = eVal, sVal
+	} else {
+		if span.StartBoundary() == constraint.ExcludeBoundary {
+			if sVal == math.MaxInt64 {
+				return 0, nil, 0, 0, false
+			}
+			sVal++
+		}
+		if span.EndBoundary() == constraint.ExcludeBoundary {
+			if eVal == math.MinInt64 {
+				return 0, nil, 0, 0, false
+			}
+			eVal--
+		}
+		lo, hi = sVal, eVal
+	}
+	if lo > hi {
+		return 0, nil, 0, 0, false
+	}
+	return col.ID(), startDatum.ResolvedType(), lo, hi, true
+}
+
 func CombineComputedColFilters(
 	computedCols map[opt.ColumnID]opt.ScalarExpr,
 	indexKeyCols opt.ColSet,
@@ -1247,34 +1309,64 @@ func CombineComputedColFilters(
 		// computed column value, no need to process it further.
 		return nil
 	}
+	var totalExpanded uint64
 	for k := 0; k < cons.Spans.Count(); k++ {
 		span := cons.Spans.Get(k)
-		if !span.HasSingleKey(f.ctx, f.evalCtx) {
-			// If we don't have a single value, or combination of single values
-			// to use in folding the computed column expression, don't use this
-			// constraint.
-			return nil
+		if span.HasSingleKey(f.ctx, f.evalCtx) {
+			// Build the initial conjunction and constColsMap from the constraint.
+			initialConjunction, constFilterCols, ok :=
+				buildConjunctionAndConstColsMapFromConstraint(cons, span, f)
+			if !ok {
+				return nil
+			}
+			// Build a new ANDed predicate involving the computed column and columns
+			// in the computed column expression.
+			conjunct, ok := buildConjunctionOfEqualityPredsOnComputedAndNonComputedCols(
+				initialConjunction, computedCols, constFilterCols, indexKeyCols, f,
+			)
+			if !ok {
+				// If we failed to build any of the disjuncts, we must give up.
+				return nil
+			}
+			if disjunctions == nil {
+				// Lazily allocate the slice of disjunctions.
+				disjunctions = make([]opt.ScalarExpr, 0, cons.Spans.Count())
+			}
+			disjunctions = append(disjunctions, conjunct)
+			continue
 		}
-		// Build the initial conjunction and constColsMap from the constraint.
-		initialConjunction, constFilterCols, ok :=
-			buildConjunctionAndConstColsMapFromConstraint(cons, span, f)
+
+		// Expand small bounded single-column discrete integer spans (such as
+		// a >= 1 AND a < 5 -> [1, 4]) into individual values so computed columns
+		// (like hash-sharded bucket expressions) can be folded for each value.
+		colID, colTyp, lo, hi, ok := expandDiscreteIntSpan(cons, span)
 		if !ok {
 			return nil
 		}
-		// Build a new ANDed predicate involving the computed column and columns
-		// in the computed column expression.
-		conjunct, ok := buildConjunctionOfEqualityPredsOnComputedAndNonComputedCols(
-			initialConjunction, computedCols, constFilterCols, indexKeyCols, f,
-		)
-		if !ok {
-			// If we failed to build any of the disjuncts, we must give up.
+		spanCount := uint64(hi-lo) + 1
+		if spanCount == 0 || totalExpanded+spanCount > maxComputedColDiscreteRangeKeys {
 			return nil
 		}
+		totalExpanded += spanCount
+
 		if disjunctions == nil {
-			// Lazily allocate the slice of disjunctions.
-			disjunctions = make([]opt.ScalarExpr, 0, cons.Spans.Count())
+			disjunctions = make([]opt.ScalarExpr, 0, int(spanCount))
 		}
-		disjunctions = append(disjunctions, conjunct)
+		for v := lo; ; v++ {
+			constVal := f.ConstructConstVal(tree.NewDInt(tree.DInt(v)), colTyp)
+			constFilterCols := constColsMap{colID: constVal}
+			initialConjunction := f.ConstructIs(f.ConstructVariable(colID), constVal)
+			conjunct, ok := buildConjunctionOfEqualityPredsOnComputedAndNonComputedCols(
+				initialConjunction, computedCols, constFilterCols, indexKeyCols, f,
+			)
+			if !ok {
+				return nil
+			}
+			disjunctions = append(disjunctions, conjunct)
+			if v == hi {
+				break
+			}
+		}
 	}
 	return disjunctions
 }
