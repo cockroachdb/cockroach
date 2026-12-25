@@ -4626,6 +4626,65 @@ project
            └── array-agg [as=array_agg:9, outer=(4)]
                 └── z:4
 
+# Case with a DISTINCT aggregate next to an ordered aggregate. The DISTINCT
+# aggregate is computed by the GroupBy and must be preserved (#176345).
+norm expect=FoldGroupByAndWindow
+SELECT count(DISTINCT w), array_agg(z ORDER BY z) FROM uvwz GROUP BY u
+----
+project
+ ├── columns: count:8!null array_agg:9!null
+ └── group-by (hash)
+      ├── columns: u:1!null count:8!null array_agg:9!null
+      ├── grouping columns: u:1!null
+      ├── internal-ordering: +4 opt(1)
+      ├── key: (1)
+      ├── fd: (1)-->(8,9)
+      ├── sort
+      │    ├── columns: u:1!null w:3!null z:4!null
+      │    ├── ordering: +4 opt(1) [actual: +4]
+      │    └── scan uvwz
+      │         └── columns: u:1!null w:3!null z:4!null
+      └── aggregations
+           ├── agg-distinct [as=count:8, outer=(3)]
+           │    └── count
+           │         └── w:3
+           └── array-agg [as=array_agg:9, outer=(4)]
+                └── z:4
+
+# The second ordering keeps a window below the GroupBy, which still computes
+# the DISTINCT aggregate directly (#176345).
+norm expect=FoldGroupByAndWindow
+SELECT count(DISTINCT w), array_agg(z ORDER BY z), array_agg(z ORDER BY z DESC) FROM uvwz GROUP BY u
+----
+project
+ ├── columns: count:8!null array_agg:9 array_agg:10!null
+ └── group-by (hash)
+      ├── columns: u:1!null count:8!null array_agg:9 array_agg:10!null
+      ├── grouping columns: u:1!null
+      ├── internal-ordering: -4 opt(1,9)
+      ├── key: (1)
+      ├── fd: (1)-->(8-10)
+      ├── sort
+      │    ├── columns: u:1!null w:3!null z:4!null array_agg:9
+      │    ├── fd: (1)-->(9)
+      │    ├── ordering: -4 opt(1,9) [actual: -4]
+      │    └── window partition=(1) ordering=+4 opt(1)
+      │         ├── columns: u:1!null w:3!null z:4!null array_agg:9
+      │         ├── fd: (1)-->(9)
+      │         ├── scan uvwz
+      │         │    └── columns: u:1!null w:3!null z:4!null
+      │         └── windows
+      │              └── array-agg [as=array_agg:9, frame="range from unbounded to unbounded", outer=(4)]
+      │                   └── z:4
+      └── aggregations
+           ├── agg-distinct [as=count:8, outer=(3)]
+           │    └── count
+           │         └── w:3
+           ├── const-agg [as=array_agg:9, outer=(9)]
+           │    └── array_agg:9
+           └── array-agg [as=array_agg:10, outer=(4)]
+                └── z:4
+
 # No-op because of an ordered GroupBy.
 norm expect-not=FoldGroupByAndWindow
 SELECT array_agg(v), foo, bar
