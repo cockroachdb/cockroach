@@ -238,6 +238,28 @@ func (b *Builder) buildWindow(outScope *scope, inScope *scope) {
 //	└── aggregations
 //	     └── const-agg [type=int[]]
 //	          └── variable: array_agg [type=int[]]
+//
+// Aggregates with DISTINCT are the exception: window functions cannot
+// eliminate duplicate inputs, so these aggregates are computed directly by the
+// grouping operator on top of the windows. Their argument columns are passed
+// through the windows unchanged. For example:
+//
+// SELECT count(DISTINCT col1), array_agg(col2 ORDER BY col2) FROM tab
+//
+// is built as:
+//
+//	scalar-group-by
+//	 ├── window partition=() ordering=+2
+//	 │    ├── scan tab
+//	 │    └── windows
+//	 │         └── array-agg
+//	 │              └── col2
+//	 └── aggregations
+//	      ├── agg-distinct
+//	      │    └── count
+//	      │         └── col1
+//	      └── const-agg
+//	           └── array_agg
 func (b *Builder) buildAggregationAsWindow(
 	groupingColSet opt.ColSet, having opt.ScalarExpr, fromScope *scope,
 ) *scope {
@@ -248,6 +270,11 @@ func (b *Builder) buildAggregationAsWindow(
 	partitions := make([]opt.ColSet, len(g.aggs))
 	orderings := make([]props.OrderingChoice, len(g.aggs))
 	filterCols := make([]opt.ColumnID, len(g.aggs))
+
+	// directAggs[i] is non-nil if the i-th aggregate has DISTINCT, in which case
+	// it is computed by the grouping operator built in constructWindowGroup
+	// rather than by a window function.
+	directAggs := make([]opt.ScalarExpr, len(g.aggs))
 
 	// Construct the pre-projection, which renders the grouping columns and the
 	// aggregate arguments, as well as any additional order by columns.
@@ -293,11 +320,23 @@ func (b *Builder) buildAggregationAsWindow(
 	frames := make([]memo.WindowExpr, 0, len(g.aggs))
 	for i, agg := range g.aggs {
 		fn := b.constructAggregate(agg.def.Name, argLists[i])
+		if agg.distinct {
+			if !agg.isCommutative() {
+				// DISTINCT cannot be combined with ORDER BY or WITHIN GROUP (see
+				// replaceAggregate), so a DISTINCT aggregate never needs an ordering.
+				panic(errors.AssertionFailedf("ordering-sensitive aggregate with DISTINCT"))
+			}
+			fn = b.factory.ConstructAggDistinct(fn)
+		}
 		if filterCols[i] != 0 {
 			fn = b.factory.ConstructAggFilter(
 				fn,
 				b.factory.ConstructVariable(filterCols[i]),
 			)
+		}
+		if agg.distinct {
+			directAggs[i] = fn
+			continue
 		}
 
 		frameIdx := b.findMatchingFrameIndex(&frames, partitions[i], orderings[i])
@@ -321,7 +360,9 @@ func (b *Builder) buildAggregationAsWindow(
 	// aggregations built as window functions emit an aggregated value for each row
 	// instead of each group. To rectify this, we must 'squash' the values down by
 	// wrapping it with a GroupBy or ScalarGroupBy.
-	g.aggOutScope.expr = b.constructWindowGroup(aggregateExpr, groupingColSet, g.aggs, g.aggOutScope)
+	g.aggOutScope.expr = b.constructWindowGroup(
+		aggregateExpr, groupingColSet, g.aggs, directAggs, g.aggOutScope,
+	)
 
 	// Wrap with having filter if it exists.
 	if having != nil {
@@ -553,12 +594,20 @@ func (b *Builder) findMatchingFrameIndex(
 // grouping so the results of each window column are squashed down.
 // The expression may be wrapped with a projection so ensure the default NULL
 // values of the aggregates are respected when no rows are returned.
+//
+// directAggs has one entry per aggregate in aggInfos. A non-nil entry is an
+// ordering-insensitive aggregate expression that the grouping operator computes
+// itself instead of squashing the output of a window function.
 func (b *Builder) constructWindowGroup(
-	input memo.RelExpr, groupingColSet opt.ColSet, aggInfos []aggregateInfo, outScope *scope,
+	input memo.RelExpr,
+	groupingColSet opt.ColSet,
+	aggInfos []aggregateInfo,
+	directAggs []opt.ScalarExpr,
+	outScope *scope,
 ) memo.RelExpr {
 	if groupingColSet.Empty() {
 		// Construct a scalar GroupBy wrapped around the appropriate projections.
-		return b.constructScalarWindowGroup(input, aggInfos, outScope)
+		return b.constructScalarWindowGroup(input, aggInfos, directAggs, outScope)
 	}
 
 	// Construct a GroupBy using the groupingColSet. Use the ConstAgg aggregate for
@@ -567,10 +616,11 @@ func (b *Builder) constructWindowGroup(
 	private.Ordering.FromOrderingWithOptCols(nil, groupingColSet)
 	aggs := make(memo.AggregationsExpr, 0, len(aggInfos))
 	for i := range aggInfos {
-		aggs = append(aggs, b.factory.ConstructAggregationsItem(
-			b.factory.ConstructConstAgg(b.factory.ConstructVariable(aggInfos[i].col.id)),
-			aggInfos[i].col.id,
-		))
+		agg := directAggs[i]
+		if agg == nil {
+			agg = b.factory.ConstructConstAgg(b.factory.ConstructVariable(aggInfos[i].col.id))
+		}
+		aggs = append(aggs, b.factory.ConstructAggregationsItem(agg, aggInfos[i].col.id))
 	}
 	return b.factory.ConstructGroupBy(input, aggs, &private)
 }
@@ -609,8 +659,10 @@ func (b *Builder) overrideDefaultNullValue(agg aggregateInfo) (opt.ScalarExpr, b
 // grouping so the results of each window column are squashed down.
 // The expression may be wrapped with a projection so ensure the default NULL
 // values of the aggregates are respected when no rows are returned.
+//
+// See constructWindowGroup for a description of directAggs.
 func (b *Builder) constructScalarWindowGroup(
-	input memo.RelExpr, aggInfos []aggregateInfo, outScope *scope,
+	input memo.RelExpr, aggInfos []aggregateInfo, directAggs []opt.ScalarExpr, outScope *scope,
 ) memo.RelExpr {
 	aggs := make(memo.AggregationsExpr, 0, len(aggInfos))
 
@@ -631,6 +683,13 @@ func (b *Builder) constructScalarWindowGroup(
 	// Create an appropriate passthrough for the projection.
 	var passthrough opt.ColSet
 	for i := range aggInfos {
+		if directAggs[i] != nil {
+			// The aggregate is computed by the ScalarGroupBy itself, which already
+			// produces the correct result when there are no input rows.
+			aggs = append(aggs, b.factory.ConstructAggregationsItem(directAggs[i], aggInfos[i].col.id))
+			passthrough.Add(aggInfos[i].col.id)
+			continue
+		}
 		varExpr := b.factory.ConstructConstAgg(b.factory.ConstructVariable(aggInfos[i].col.id))
 
 		// If the aggregate requires a projection to potentially set a default null value

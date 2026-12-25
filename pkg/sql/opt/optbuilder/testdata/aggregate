@@ -3886,34 +3886,166 @@ build
 SELECT count(DISTINCT col1), count(*), array_agg(col1 ORDER BY col2) FROM tab
 ----
 project
- ├── columns: count:7 count:8 array_agg:9
+ ├── columns: count:7!null count:8 array_agg:9
  └── project
-      ├── columns: count:7 count_rows:8 array_agg:9
+      ├── columns: count_rows:8 count:7!null array_agg:9
       ├── scalar-group-by
-      │    ├── columns: array_agg:9 count:10 count_rows:11
+      │    ├── columns: count:7!null array_agg:9 count_rows:10
       │    ├── window partition=() ordering=+2
-      │    │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 count:7 count_rows:8 array_agg:9
+      │    │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 count_rows:8 array_agg:9
       │    │    ├── window partition=()
-      │    │    │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 count:7 count_rows:8
+      │    │    │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 count_rows:8
       │    │    │    ├── scan tab
       │    │    │    │    └── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
       │    │    │    └── windows
-      │    │    │         ├── count [as=count:7, frame="range from unbounded to unbounded"]
-      │    │    │         │    └── col1:1
       │    │    │         └── count-rows [as=count_rows:8, frame="range from unbounded to unbounded"]
       │    │    └── windows
       │    │         └── array-agg [as=array_agg:9, frame="range from unbounded to unbounded"]
       │    │              └── col1:1
       │    └── aggregations
-      │         ├── const-agg [as=count:10]
-      │         │    └── count:7
-      │         ├── const-agg [as=count_rows:11]
+      │         ├── agg-distinct [as=count:7]
+      │         │    └── count
+      │         │         └── col1:1
+      │         ├── const-agg [as=count_rows:10]
       │         │    └── count_rows:8
       │         └── const-agg [as=array_agg:9]
       │              └── array_agg:9
       └── projections
-           ├── CASE WHEN count:10 IS NULL THEN 0 ELSE count:10 END [as=count:7]
-           └── CASE WHEN count_rows:11 IS NULL THEN 0 ELSE count_rows:11 END [as=count_rows:8]
+           └── CASE WHEN count_rows:10 IS NULL THEN 0 ELSE count_rows:10 END [as=count_rows:8]
+
+# Regression tests for #176345: DISTINCT aggregates next to ordered aggregates
+# are computed by the grouping operator rather than as window functions, so
+# that DISTINCT is not dropped.
+build
+SELECT count(DISTINCT col1), array_agg(col2 ORDER BY col2) FROM tab
+----
+scalar-group-by
+ ├── columns: count:7!null array_agg:8
+ ├── window partition=() ordering=+2
+ │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 array_agg:8
+ │    ├── scan tab
+ │    │    └── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    └── windows
+ │         └── array-agg [as=array_agg:8, frame="range from unbounded to unbounded"]
+ │              └── col2:2
+ └── aggregations
+      ├── agg-distinct [as=count:7]
+      │    └── count
+      │         └── col1:1
+      └── const-agg [as=array_agg:8]
+           └── array_agg:8
+
+build
+SELECT sum(DISTINCT col1), string_agg(col3, ',' ORDER BY col2) FROM tab
+----
+scalar-group-by
+ ├── columns: sum:7 string_agg:9
+ ├── window partition=() ordering=+2
+ │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 column8:8!null string_agg:9
+ │    ├── project
+ │    │    ├── columns: column8:8!null col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    ├── scan tab
+ │    │    │    └── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    └── projections
+ │    │         └── ',' [as=column8:8]
+ │    └── windows
+ │         └── string-agg [as=string_agg:9, frame="range from unbounded to unbounded"]
+ │              ├── col3:3
+ │              └── column8:8
+ └── aggregations
+      ├── agg-distinct [as=sum:7]
+      │    └── sum
+      │         └── col1:1
+      └── const-agg [as=string_agg:9]
+           └── string_agg:9
+
+build
+SELECT array_agg(DISTINCT col1), percentile_disc(0.5) WITHIN GROUP (ORDER BY col2) FROM tab
+----
+scalar-group-by
+ ├── columns: array_agg:7 percentile_disc:9
+ ├── window partition=() ordering=+2
+ │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 column8:8!null percentile_disc:9
+ │    ├── project
+ │    │    ├── columns: column8:8!null col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    ├── scan tab
+ │    │    │    └── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    └── projections
+ │    │         └── 0.5 [as=column8:8]
+ │    └── windows
+ │         └── percentile-disc [as=percentile_disc:9, frame="range from unbounded to unbounded"]
+ │              ├── column8:8
+ │              └── col2:2
+ └── aggregations
+      ├── agg-distinct [as=array_agg:7]
+      │    └── array-agg
+      │         └── col1:1
+      └── const-agg [as=percentile_disc:9]
+           └── percentile_disc:9
+
+build
+SELECT col3, count(DISTINCT col1), array_agg(col2 ORDER BY col2)
+FROM tab
+GROUP BY col3
+HAVING count(DISTINCT col1) > 1
+----
+select
+ ├── columns: col3:3 count:7!null array_agg:8
+ ├── group-by (hash)
+ │    ├── columns: col3:3 count:7!null array_agg:8
+ │    ├── grouping columns: col3:3
+ │    ├── window partition=(3) ordering=+2
+ │    │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 array_agg:8
+ │    │    ├── scan tab
+ │    │    │    └── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    └── windows
+ │    │         └── array-agg [as=array_agg:8, frame="range from unbounded to unbounded"]
+ │    │              └── col2:2
+ │    └── aggregations
+ │         ├── agg-distinct [as=count:7]
+ │         │    └── count
+ │         │         └── col1:1
+ │         └── const-agg [as=array_agg:8]
+ │              └── array_agg:8
+ └── filters
+      └── count:7 > 1
+
+build
+SELECT count(DISTINCT col1) FILTER (WHERE col2 > 1), array_agg(col2 ORDER BY col2) FROM tab
+----
+scalar-group-by
+ ├── columns: count:8!null array_agg:9
+ ├── window partition=() ordering=+2
+ │    ├── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6 column7:7!null array_agg:9
+ │    ├── project
+ │    │    ├── columns: column7:7!null col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    ├── scan tab
+ │    │    │    └── columns: col1:1!null col2:2!null col3:3 rowid:4!null crdb_internal_mvcc_timestamp:5 tableoid:6
+ │    │    └── projections
+ │    │         └── col2:2 > 1 [as=column7:7]
+ │    └── windows
+ │         └── array-agg [as=array_agg:9, frame="range from unbounded to unbounded"]
+ │              └── col2:2
+ └── aggregations
+      ├── agg-filter [as=count:8]
+      │    ├── agg-distinct
+      │    │    └── count
+      │    │         └── col1:1
+      │    └── column7:7
+      └── const-agg [as=array_agg:9]
+           └── array_agg:9
+
+# DISTINCT cannot be combined with WITHIN GROUP, just as it cannot be combined
+# with ORDER BY.
+build
+SELECT array_agg(DISTINCT col1) WITHIN GROUP (ORDER BY col1) FROM tab
+----
+error (42601): cannot use DISTINCT with WITHIN GROUP
+
+build
+SELECT percentile_disc(DISTINCT 0.5) WITHIN GROUP (ORDER BY col2) FROM tab
+----
+error (42601): cannot use DISTINCT with WITHIN GROUP
 
 # Testing aggregations as window when group by has a projection.
 build

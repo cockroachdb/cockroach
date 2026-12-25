@@ -4034,3 +4034,87 @@ query R
 SELECT percentile_cont(ARRAY[.4::FLOAT]) WITHIN GROUP (ORDER BY i::FLOAT4) FROM t90519;
 ----
 {2.2}
+
+# Regression tests for #176345: DISTINCT must not be dropped from an aggregate
+# when the query also has an ordered aggregate.
+subtest regression_176345
+
+statement ok
+CREATE TABLE t176345 (x INT, o INT);
+INSERT INTO t176345 VALUES (1, 1), (1, 2), (1, 3), (2, 4);
+
+query IT
+SELECT count(DISTINCT x), array_agg(o ORDER BY o) FROM t176345
+----
+2  {1,2,3,4}
+
+query RT
+SELECT sum(DISTINCT x), string_agg(o::STRING, ',' ORDER BY o) FROM t176345
+----
+3  1,2,3,4
+
+query II
+SELECT array_length(array_agg(DISTINCT x), 1), percentile_disc(0.5) WITHIN GROUP (ORDER BY o) FROM t176345
+----
+2  2
+
+query IT
+SELECT count(DISTINCT x) FILTER (WHERE o < 4), array_agg(o ORDER BY o DESC) FROM t176345
+----
+1  {4,3,2,1}
+
+# Two different orderings keep a window under the grouping operator.
+query ITT
+SELECT count(DISTINCT x), array_agg(o ORDER BY o), array_agg(o ORDER BY o DESC) FROM t176345
+----
+2  {1,2,3,4}  {4,3,2,1}
+
+query IIIIT
+SELECT count(DISTINCT x), count(DISTINCT x), count(x), count(*), array_agg(o ORDER BY o DESC) FROM t176345
+----
+2  2  4  4  {4,3,2,1}
+
+query IRT
+SELECT count(DISTINCT x), sum(DISTINCT x), array_agg(o ORDER BY o) FROM t176345 WHERE false
+----
+0  NULL  NULL
+
+query error pgcode 42601 cannot use DISTINCT with WITHIN GROUP
+SELECT array_agg(DISTINCT x) WITHIN GROUP (ORDER BY x) FROM t176345
+
+query error pgcode 42601 cannot use DISTINCT with WITHIN GROUP
+SELECT percentile_disc(DISTINCT 0.5) WITHIN GROUP (ORDER BY o) FROM t176345
+
+statement ok
+CREATE TABLE t176345_g (g INT, x INT, o INT);
+INSERT INTO t176345_g VALUES (1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 2, 4), (2, 5, 5), (2, 5, 6), (3, 7, 7);
+
+query IIRTI
+SELECT g, count(DISTINCT x), sum(DISTINCT x), array_agg(o ORDER BY o DESC), array_length(array_agg(DISTINCT x), 1)
+FROM t176345_g
+GROUP BY g
+ORDER BY g
+----
+1  2  3  {4,3,2,1}  2
+2  1  5  {6,5}      1
+3  1  7  {7}        1
+
+query IITT
+SELECT g, count(DISTINCT x), array_agg(o ORDER BY o), array_agg(x ORDER BY o DESC)
+FROM t176345_g
+GROUP BY g
+ORDER BY g
+----
+1  2  {1,2,3,4}  {2,1,1,1}
+2  1  {5,6}      {5,5}
+3  1  {7}        {7}
+
+query IIT
+SELECT g, count(DISTINCT x), array_agg(o ORDER BY o)
+FROM t176345_g
+GROUP BY g
+HAVING count(DISTINCT x) > 1
+----
+1  2  {1,2,3,4}
+
+subtest end

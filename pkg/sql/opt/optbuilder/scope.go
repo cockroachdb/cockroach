@@ -1324,6 +1324,15 @@ func (s *scope) replaceAggregate(f *tree.FuncExpr, def *tree.ResolvedFunctionDef
 	s.builder.semaCtx.Properties.Require("aggregate",
 		tree.RejectNestedAggregates|tree.RejectWindowApplications|tree.RejectGenerators)
 
+	// The grammar does not allow DISTINCT together with an ORDER BY clause, but
+	// it does allow DISTINCT with a WITHIN GROUP clause. Reject that combination
+	// as well, as Postgres does. Ordering-sensitive aggregates are built as
+	// window functions, which cannot eliminate duplicate inputs (see
+	// buildAggregationAsWindow).
+	if f.Type == tree.DistinctFuncType && f.AggType == tree.OrderedSetAgg {
+		panic(pgerror.New(pgcode.Syntax, "cannot use DISTINCT with WITHIN GROUP"))
+	}
+
 	// Make a copy of f so we can modify it if needed.
 	fCopy := *f
 	// Override ordered-set aggregates to use their impl counterparts.
