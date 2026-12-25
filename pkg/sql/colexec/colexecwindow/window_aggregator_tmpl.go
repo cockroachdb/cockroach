@@ -124,6 +124,21 @@ func NewWindowAggregatorOperator(
 				agg:                  agg.(slidingWindowAggregateFunc),
 			}
 		}
+	case execinfrapb.Sum, execinfrapb.Avg:
+		if WindowFrameCanShrink(frame, ordering) &&
+			args.InputTypes[argIdxs[0]].Family() == types.FloatFamily {
+			// Float addition is not invertible: removing a value that left the
+			// frame by subtracting it does not restore the previous sum (e.g. with
+			// large magnitudes or infinities). Like Postgres, we recompute the
+			// aggregate over each frame instead. Note that WindowFrameCanShrink
+			// is also true for frames with an EXCLUDE clause, which would
+			// otherwise remove the excluded rows by subtracting them.
+			windower = &windowAggregator{windowAggregatorBase: base, agg: agg}
+		} else if slidingWindowAgg, ok := agg.(slidingWindowAggregateFunc); ok {
+			windower = &slidingWindowAggregator{windowAggregatorBase: base, agg: slidingWindowAgg}
+		} else {
+			windower = &windowAggregator{windowAggregatorBase: base, agg: agg}
+		}
 	default:
 		if slidingWindowAgg, ok := agg.(slidingWindowAggregateFunc); ok {
 			windower = &slidingWindowAggregator{windowAggregatorBase: base, agg: slidingWindowAgg}

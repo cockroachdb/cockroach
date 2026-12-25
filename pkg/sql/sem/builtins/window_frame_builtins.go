@@ -202,6 +202,14 @@ type slidingWindowSumFunc struct {
 	agg                eval.AggregateFunc // one of the four SumAggregates
 	prevStart, prevEnd int
 
+	// recomputeOnRemove indicates that values leaving the frame cannot be
+	// removed by adding their negation, so the sum over the remaining rows is
+	// recomputed instead. This is the case for floats: float addition is not
+	// invertible (e.g. 1e20 + 1 - 1e20 = 0, and +Inf - +Inf = NaN), so
+	// subtracting a value does not restore the previous sum. Postgres also
+	// doesn't use an inverse transition for float sum/avg.
+	recomputeOnRemove bool
+
 	// lastNonNullIdx is the index of the latest non-null value seen in the
 	// sliding window so far. noNonNullSeen indicates non-null values are yet to
 	// be seen.
@@ -211,20 +219,47 @@ type slidingWindowSumFunc struct {
 const noNonNullSeen = -1
 
 func newSlidingWindowSumFunc(agg eval.AggregateFunc) *slidingWindowSumFunc {
+	_, isFloat := agg.(*floatSumAggregate)
 	return &slidingWindowSumFunc{
-		agg:            agg,
-		lastNonNullIdx: noNonNullSeen,
+		agg:               agg,
+		lastNonNullIdx:    noNonNullSeen,
+		recomputeOnRemove: isFloat,
 	}
 }
 
 // removeAllBefore subtracts the values from all the rows that are no longer in
-// the frame.
+// the frame (or, if recomputeOnRemove is set, recomputes the sum over the rows
+// that remain in the frame).
 func (w *slidingWindowSumFunc) removeAllBefore(
 	ctx context.Context, evalCtx *eval.Context, wfr *eval.WindowFrameRun,
 ) error {
 	frameStartIdx, err := wfr.FrameStartIdx(ctx, evalCtx)
 	if err != nil {
 		return err
+	}
+	if w.recomputeOnRemove {
+		if frameStartIdx <= w.prevStart || w.prevStart >= w.prevEnd {
+			// No values have left the frame.
+			return nil
+		}
+		// Recompute the sum over the rows that are still in the frame; the rows
+		// that just entered the frame are added by the caller.
+		w.agg.Reset(ctx)
+		for idx := frameStartIdx; idx < w.prevEnd; idx++ {
+			if skipped, err := wfr.IsRowSkipped(ctx, idx); err != nil {
+				return err
+			} else if skipped {
+				continue
+			}
+			args, err := wfr.ArgsByRowIdx(ctx, idx)
+			if err != nil {
+				return err
+			}
+			if err = w.agg.Add(ctx, args[0]); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	for idx := w.prevStart; idx < frameStartIdx && idx < w.prevEnd; idx++ {
 		if skipped, err := wfr.IsRowSkipped(ctx, idx); err != nil {
