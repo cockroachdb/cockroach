@@ -14,6 +14,8 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/descpb"
 	"github.com/cockroachdb/cockroach/pkg/sql/parser"
+	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgcode"
+	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgerror"
 	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgnotice"
 	plpgsqlparser "github.com/cockroachdb/cockroach/pkg/sql/plpgsql/parser"
 	"github.com/cockroachdb/cockroach/pkg/sql/schemachanger/scrun"
@@ -41,7 +43,8 @@ var defaultAutocommitBeforeDDL = settings.RegisterBoolSetting(
 //
 //  1. The statement itself is a DDL (CanModifySchema) and either we are in an
 //     explicit transaction or a prior statement has already executed; the
-//     auto-commit is gated on the autocommit_before_ddl session setting.
+//     auto-commit is gated on the autocommit_before_ddl session setting and
+//     does not apply to a read-only transaction (except for DISCARD).
 //
 //  2. The statement is a CALL whose procedure body contains DDL, the txn
 //     isolation tolerates write skew, and the txn is implicit. In-place
@@ -60,9 +63,17 @@ func (ex *connExecutor) maybeAutoCommitBeforeDDL(
 	explicitTxn := !ex.implicitTxn()
 
 	// Case 1: top-level DDL with autocommit_before_ddl enabled.
+	//
+	// A read-only txn is not auto-committed: the DDL would then run in a new
+	// read-write txn and escape the read-only mode (#176337). Instead, the
+	// statement runs in the current txn, where the read-only checks reject it.
+	// DISCARD is allowed in read-only txns, so it is still auto-committed.
+	_, isDiscard := ast.(*tree.Discard)
+	keepReadOnlyTxn := ex.state.readOnly.Load() && !isDiscard
 	if tree.CanModifySchema(ast) &&
 		ex.sessionData().AutoCommitBeforeDDL &&
-		(explicitTxn || ex.extraTxnState.firstStmtExecuted) {
+		(explicitTxn || ex.extraTxnState.firstStmtExecuted) &&
+		!keepReadOnlyTxn {
 		if err := ex.planner.SendClientNotice(
 			ctx,
 			pgnotice.Newf("auto-committing transaction before processing DDL due to autocommit_before_ddl setting"),
@@ -275,6 +286,11 @@ func (ex *connExecutor) maybeAdjustTxnForDDL(ctx context.Context, stmt Statement
 				); err != nil {
 					return err
 				}
+			} else if ex.state.readOnly.Load() {
+				// autocommit_before_ddl does not apply to read-only txns, so
+				// report the read-only violation rather than suggest the setting.
+				return pgerror.Newf(pgcode.ReadOnlySQLTransaction,
+					"cannot execute %s in a read-only transaction", stmt.AST.StatementTag())
 			} else {
 				return txnSchemaChangeErr
 			}
