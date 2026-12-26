@@ -1726,3 +1726,116 @@ SELECT cluster_logical_timestamp();
 
 statement ok
 ROLLBACK
+
+# Regression test for #176337: with autocommit_before_ddl on, DDL in a
+# read-only transaction is rejected instead of auto-committing the transaction
+# and running in a new read-write one.
+subtest autocommit_before_ddl_read_only
+
+statement ok
+SET default_transaction_read_only = off
+
+statement ok
+SET autocommit_before_ddl = on
+
+statement ok
+CREATE TABLE ro_ddl (id INT PRIMARY KEY, v INT)
+
+statement ok
+INSERT INTO ro_ddl VALUES (1, 10)
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error pgcode 25006 cannot execute TRUNCATE in a read-only transaction
+TRUNCATE TABLE ro_ddl
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error pgcode 25006 cannot execute DROP TABLE in a read-only transaction
+DROP TABLE ro_ddl
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error pgcode 25006 cannot execute ALTER TABLE in a read-only transaction
+ALTER TABLE ro_ddl ADD COLUMN x INT
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error pgcode 25006 cannot execute CREATE TABLE in a read-only transaction
+CREATE TABLE ro_ddl2 (id INT)
+
+statement ok
+ROLLBACK
+
+# SET TRANSACTION READ ONLY after a statement has run.
+statement ok
+BEGIN
+
+statement ok
+SET TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM ro_ddl
+
+statement error pgcode 25006 cannot execute TRUNCATE in a read-only transaction
+TRUNCATE TABLE ro_ddl
+
+statement ok
+ROLLBACK
+
+# Under READ COMMITTED, a DDL after the first statement reports the read-only
+# violation rather than suggesting autocommit_before_ddl, which is already on.
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY
+
+statement ok
+SELECT * FROM ro_ddl
+
+statement error pgcode 25006 cannot execute TRUNCATE in a read-only transaction
+TRUNCATE TABLE ro_ddl
+
+statement ok
+ROLLBACK
+
+query II
+SELECT * FROM ro_ddl
+----
+1  10
+
+statement error pgcode 42P01 relation "ro_ddl2" does not exist
+SELECT * FROM ro_ddl2
+
+# A read-write transaction is still auto-committed before DDL.
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ro_ddl VALUES (2, 20)
+
+statement ok
+TRUNCATE TABLE ro_ddl
+
+statement ok
+ROLLBACK
+
+query II
+SELECT * FROM ro_ddl
+----
+
+statement ok
+DROP TABLE ro_ddl
+
+subtest end
