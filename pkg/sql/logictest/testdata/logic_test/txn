@@ -1356,6 +1356,93 @@ off
 statement ok
 COMMIT
 
+# Regression tests for #176338.
+subtest savepoint_txn_modes
+
+# A read-only transaction cannot switch to read-write after it has read data.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET LOCAL transaction_read_only = off
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET TRANSACTION READ WRITE
+
+statement ok
+ROLLBACK
+
+# Read committed transactions step their read snapshot between statements;
+# the check still applies.
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement ok
+SELECT * FROM kv
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET TRANSACTION READ WRITE
+
+statement ok
+ROLLBACK
+
+# Before any query, the switch is allowed.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SET TRANSACTION READ WRITE
+
+statement ok
+INSERT INTO kv VALUES ('sp_a', 'a')
+
+statement ok
+ROLLBACK
+
+# The same applies inside a savepoint, and the transaction stays read-only.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement ok
+SAVEPOINT sp1
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET LOCAL transaction_read_only = off
+
+statement ok
+ROLLBACK TO SAVEPOINT sp1
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement error pgcode 25006 cannot execute INSERT in a read-only transaction
+INSERT INTO kv VALUES ('sp_b', 'b')
+
+statement ok
+ROLLBACK
+
+subtest end
+
 # BEGIN READ WRITE overrides READ ONLY default
 statement ok
 BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE READ WRITE;
