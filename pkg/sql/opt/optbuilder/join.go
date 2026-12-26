@@ -99,12 +99,16 @@ func (b *Builder) buildJoin(
 		))
 	}
 
+	// PK columns of locked tables that a view or subquery did not project are
+	// passed up as extra columns; keep them so the Lock operator can use them.
+	lockKeyCols := b.lockKeyCols(lockCtx)
+
 	switch cond := join.Cond.(type) {
 	case tree.NaturalJoinCond, *tree.UsingJoinCond:
 		outScope = inScope.push()
 
 		var jb usingJoinBuilder
-		jb.init(b, joinType, flags, isLateral, leftScope, rightScope, outScope)
+		jb.init(b, joinType, flags, isLateral, leftScope, rightScope, outScope, lockKeyCols)
 
 		switch t := cond.(type) {
 		case tree.NaturalJoinCond:
@@ -119,6 +123,8 @@ func (b *Builder) buildJoin(
 		outScope = inScope.push()
 		outScope.appendColumnsFromScope(leftScope)
 		outScope.appendColumnsFromScope(rightScope)
+		outScope.addLockKeyColsFromScope(leftScope, lockKeyCols)
+		outScope.addLockKeyColsFromScope(rightScope, lockKeyCols)
 
 		var filters memo.FiltersExpr
 		if on, ok := cond.(*tree.OnJoinCond); ok {
@@ -319,6 +325,11 @@ type usingJoinBuilder struct {
 	// ifNullCols contains the ids of each synthesized column which performs the
 	// IFNULL check for a pair of join columns.
 	ifNullCols opt.ColSet
+
+	// lockKeyCols contains the PK columns of tables locked by locking clauses
+	// in scope. Any of them among the extra columns of the inputs are added to
+	// the extra columns of outScope.
+	lockKeyCols opt.ColSet
 }
 
 func (jb *usingJoinBuilder) init(
@@ -327,18 +338,20 @@ func (jb *usingJoinBuilder) init(
 	flags memo.JoinFlags,
 	isLateral bool,
 	leftScope, rightScope, outScope *scope,
+	lockKeyCols opt.ColSet,
 ) {
 	// This initialization pattern ensures that fields are not unwittingly
 	// reused. Field reuse must be explicit.
 	*jb = usingJoinBuilder{
-		b:          b,
-		joinType:   joinType,
-		joinFlags:  flags,
-		isLateral:  isLateral,
-		leftScope:  leftScope,
-		rightScope: rightScope,
-		outScope:   outScope,
-		hideCols:   make(map[*scopeColumn]struct{}),
+		b:           b,
+		joinType:    joinType,
+		joinFlags:   flags,
+		isLateral:   isLateral,
+		leftScope:   leftScope,
+		rightScope:  rightScope,
+		outScope:    outScope,
+		hideCols:    make(map[*scopeColumn]struct{}),
+		lockKeyCols: lockKeyCols,
 	}
 }
 
@@ -411,6 +424,8 @@ func (jb *usingJoinBuilder) buildNaturalJoin(natural tree.NaturalJoinCond) {
 func (jb *usingJoinBuilder) finishBuild() {
 	jb.addCols(jb.leftScope.cols)
 	jb.addCols(jb.rightScope.cols)
+	jb.outScope.addLockKeyColsFromScope(jb.leftScope, jb.lockKeyCols)
+	jb.outScope.addLockKeyColsFromScope(jb.rightScope, jb.lockKeyCols)
 
 	jb.outScope.expr = jb.b.constructJoin(
 		jb.joinType,
@@ -432,7 +447,9 @@ func (jb *usingJoinBuilder) finishBuild() {
 			}
 		}
 
-		jb.outScope.expr = jb.b.constructProject(jb.outScope.expr, jb.outScope.cols)
+		jb.outScope.expr = jb.b.constructProject(
+			jb.outScope.expr, append(jb.outScope.cols, jb.outScope.extraCols...),
+		)
 	}
 }
 

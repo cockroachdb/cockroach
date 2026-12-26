@@ -693,3 +693,72 @@ user root
 
 statement ok
 DROP TABLE skl
+
+# Regression test for #176336: locking a join over a view or subquery that does
+# not project the locked table's primary key.
+subtest regression_176336
+
+statement ok
+CREATE TABLE lk0 (id INT PRIMARY KEY, grp INT, FAMILY (id, grp))
+
+statement ok
+CREATE TABLE lk1 (id INT PRIMARY KEY, grp INT, FAMILY (id, grp))
+
+statement ok
+CREATE VIEW lkv AS SELECT grp FROM lk0
+
+statement ok
+INSERT INTO lk0 VALUES (1, 10), (2, 20)
+
+statement ok
+INSERT INTO lk1 VALUES (100, 10), (200, 20)
+
+statement ok
+BEGIN ISOLATION LEVEL READ COMMITTED
+
+query II rowsort
+SELECT lkv.grp, lk1.id FROM lkv, lk1 WHERE lkv.grp = lk1.grp FOR UPDATE
+----
+10  100
+20  200
+
+query II rowsort
+SELECT lkv.grp, lk1.id FROM lkv JOIN lk1 ON lkv.grp = lk1.grp FOR UPDATE
+----
+10  100
+20  200
+
+query II rowsort
+SELECT lkv.grp, lk1.id FROM lk1, lkv WHERE lkv.grp = lk1.grp FOR SHARE
+----
+10  100
+20  200
+
+query II rowsort
+SELECT a.grp, b.id FROM (SELECT grp FROM lk0) AS a JOIN lk1 AS b ON a.grp = b.grp FOR UPDATE
+----
+10  100
+20  200
+
+query II rowsort
+SELECT * FROM lkv JOIN lk1 USING (grp) FOR UPDATE SKIP LOCKED
+----
+10  100
+20  200
+
+query II rowsort
+SELECT lkv.grp, lk1.id FROM lkv LEFT JOIN lk1 ON lkv.grp = lk1.grp FOR UPDATE OF lkv NOWAIT
+----
+10  100
+20  200
+
+statement ok
+COMMIT
+
+statement ok
+DROP VIEW lkv
+
+statement ok
+DROP TABLE lk0, lk1
+
+subtest end

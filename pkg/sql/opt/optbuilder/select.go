@@ -1484,6 +1484,7 @@ func (b *Builder) buildFromTablesRightDeep(
 	b.validateJoinTableNames(outScope, tableScope)
 
 	outScope.appendColumnsFromScope(tableScope)
+	outScope.addLockKeyColsFromScope(tableScope, b.lockKeyCols(lockCtx))
 
 	left := outScope.expr
 	right := tableScope.expr
@@ -1536,6 +1537,7 @@ func (b *Builder) buildFromWithLateral(
 		b.validateJoinTableNames(outScope, tableScope)
 
 		outScope.appendColumnsFromScope(tableScope)
+		outScope.addLockKeyColsFromScope(tableScope, b.lockKeyCols(lockCtx))
 
 		left := outScope.expr
 		right := tableScope.expr

@@ -249,20 +249,7 @@ func (lm lockingSpec) ignoreLockingForCTE() {}
 func (b *Builder) analyzeLockArgs(
 	lockCtx lockingContext, inScope, projectionsScope *scope,
 ) (lockScope *scope) {
-	if !b.shouldBuildLockOp() {
-		return nil
-	}
-
-	// Get all the PK cols of all lockBuilders in scope.
-	var pkCols opt.ColSet
-	for _, item := range lockCtx.lockScope {
-		for _, lb := range item.builders {
-			for _, col := range lb.keyCols {
-				pkCols.Add(col)
-			}
-		}
-	}
-
+	pkCols := b.lockKeyCols(lockCtx)
 	if pkCols.Empty() {
 		return nil
 	}
@@ -278,6 +265,24 @@ func (b *Builder) analyzeLockArgs(
 		}
 	})
 	return lockScope
+}
+
+// lockKeyCols returns the PK columns of all tables locked by the locking
+// clauses currently in scope, if those clauses will be implemented with Lock
+// operators. Otherwise it returns an empty set.
+func (b *Builder) lockKeyCols(lockCtx lockingContext) opt.ColSet {
+	var pkCols opt.ColSet
+	if !b.shouldBuildLockOp() {
+		return pkCols
+	}
+	for _, item := range lockCtx.lockScope {
+		for _, lb := range item.builders {
+			for _, col := range lb.keyCols {
+				pkCols.Add(col)
+			}
+		}
+	}
+	return pkCols
 }
 
 // buildLockArgs adds the PK columns needed for all locking clauses currently in
