@@ -607,6 +607,16 @@ func (ts *txnState) consumeAdvanceInfo() advanceInfo {
 	return adv
 }
 
+// isActive returns whether the KV txn has sent any request, i.e. whether a
+// statement has read or written through it. Unlike the sender's
+// HasPerformedReads, this stays set when a read committed transaction steps
+// its read snapshot between statements.
+func (ts *txnState) isActive() bool {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.mu.txn.Active()
+}
+
 // checkReadsAndWrites returns an error if the transaction has performed reads
 // or writes.
 func (ts *txnState) checkReadsAndWrites() error {

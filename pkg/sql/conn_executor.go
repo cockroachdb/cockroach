@@ -1350,6 +1350,9 @@ func (s *Server) newConnExecutor(
 		if readOnly {
 			mode = tree.ReadOnly
 		}
+		if err := ex.checkReadWriteModeChange(mode); err != nil {
+			return err
+		}
 		return ex.state.setReadOnlyMode(mode)
 	}
 	// kv_transaction_buffered_writes_enabled is special since it won't affect
@@ -3842,7 +3845,26 @@ func (ex *connExecutor) setTransactionModes(
 			rwMode = tree.ReadOnly
 		}
 	}
+	if err := ex.checkReadWriteModeChange(rwMode); err != nil {
+		return err
+	}
 	return ex.state.setReadOnlyMode(rwMode)
+}
+
+// checkReadWriteModeChange returns an error if the statement would switch a
+// read-only transaction to read-write after the transaction has read or
+// written data. Otherwise, a read-only transaction could read data and then
+// write it (#176338). This matches Postgres, which only allows the switch
+// before the first query of the transaction.
+func (ex *connExecutor) checkReadWriteModeChange(mode tree.ReadWriteMode) error {
+	if mode != tree.ReadWrite || !ex.state.readOnly.Load() {
+		return nil
+	}
+	if ex.state.isActive() {
+		return pgerror.New(pgcode.ActiveSQLTransaction,
+			"transaction read-write mode must be set before any query")
+	}
+	return nil
 }
 
 var allowReadCommittedIsolation = settings.RegisterBoolSetting(

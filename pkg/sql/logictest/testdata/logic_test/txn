@@ -1343,8 +1343,9 @@ SHOW transaction_read_only
 ----
 off
 
-# Rolling back to savepoint doesn't reset to default.
-# TODO(jordan) fix this if necessary.
+# Rolling back to SAVEPOINT cockroach_restart doesn't restore the transaction
+# modes: the client-side retry protocol sets them once after creating that
+# savepoint. Other savepoints restore them (see savepoint_txn_modes below).
 statement ok
 ROLLBACK TO SAVEPOINT cockroach_restart
 
@@ -1355,6 +1356,240 @@ off
 
 statement ok
 COMMIT
+
+# Regression tests for #176338.
+subtest savepoint_txn_modes
+
+# A read-only transaction cannot switch to read-write after it has read data.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET LOCAL transaction_read_only = off
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET TRANSACTION READ WRITE
+
+statement ok
+ROLLBACK
+
+# Read committed transactions step their read snapshot between statements;
+# the check still applies.
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement ok
+SELECT * FROM kv
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET TRANSACTION READ WRITE
+
+statement ok
+ROLLBACK
+
+# Before any query, the switch is allowed.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SET TRANSACTION READ WRITE
+
+statement ok
+INSERT INTO kv VALUES ('sp_a', 'a')
+
+statement ok
+ROLLBACK
+
+# The same applies inside a savepoint, and the transaction stays read-only.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SELECT * FROM kv
+
+statement ok
+SAVEPOINT sp1
+
+statement error pgcode 25001 transaction read-write mode must be set before any query
+SET LOCAL transaction_read_only = off
+
+statement ok
+ROLLBACK TO SAVEPOINT sp1
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement error pgcode 25006 cannot execute INSERT in a read-only transaction
+INSERT INTO kv VALUES ('sp_b', 'b')
+
+statement ok
+ROLLBACK
+
+# ROLLBACK TO SAVEPOINT restores the transaction modes changed since the
+# savepoint, like SET LOCAL variables.
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+SET LOCAL lock_timeout = '1234ms'
+
+statement ok
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED
+
+statement ok
+SET LOCAL transaction_read_only = on
+
+statement ok
+SET TRANSACTION PRIORITY HIGH
+
+statement ok
+ROLLBACK TO SAVEPOINT sp1
+
+query T
+SHOW lock_timeout
+----
+0
+
+query T
+SHOW transaction_isolation
+----
+serializable
+
+query T
+SHOW transaction_read_only
+----
+off
+
+query T
+SHOW TRANSACTION PRIORITY
+----
+normal
+
+statement ok
+INSERT INTO kv VALUES ('sp_c', 'c')
+
+statement ok
+ROLLBACK
+
+# A read-only transaction switched to read-write after a savepoint is
+# read-only again once it rolls back to that savepoint.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+SET TRANSACTION READ WRITE
+
+statement ok
+INSERT INTO kv VALUES ('sp_f', 'f')
+
+statement ok
+ROLLBACK TO SAVEPOINT sp1
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement error pgcode 25006 cannot execute INSERT in a read-only transaction
+INSERT INTO kv VALUES ('sp_f', 'f')
+
+statement ok
+ROLLBACK
+
+# After a write, from the aborted state, and with nested savepoints.
+statement ok
+BEGIN TRANSACTION READ WRITE
+
+statement ok
+INSERT INTO kv VALUES ('sp_d', 'd')
+
+statement ok
+SAVEPOINT outer_sp
+
+statement ok
+SET TRANSACTION READ ONLY
+
+statement ok
+SAVEPOINT inner_sp
+
+statement error pgcode 25006 cannot execute INSERT in a read-only transaction
+INSERT INTO kv VALUES ('sp_e', 'e')
+
+statement ok
+ROLLBACK TO SAVEPOINT inner_sp
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement ok
+ROLLBACK TO SAVEPOINT outer_sp
+
+query T
+SHOW transaction_read_only
+----
+off
+
+statement ok
+INSERT INTO kv VALUES ('sp_e', 'e')
+
+statement ok
+ROLLBACK
+
+# RELEASE SAVEPOINT keeps the modes.
+statement ok
+BEGIN TRANSACTION READ WRITE
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+SET TRANSACTION PRIORITY LOW
+
+statement ok
+SET TRANSACTION READ ONLY
+
+statement ok
+RELEASE SAVEPOINT sp1
+
+query T
+SHOW TRANSACTION PRIORITY
+----
+low
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement ok
+ROLLBACK
+
+subtest end
 
 # BEGIN READ WRITE overrides READ ONLY default
 statement ok
