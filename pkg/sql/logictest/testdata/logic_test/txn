@@ -1343,8 +1343,9 @@ SHOW transaction_read_only
 ----
 off
 
-# Rolling back to savepoint doesn't reset to default.
-# TODO(jordan) fix this if necessary.
+# Rolling back to SAVEPOINT cockroach_restart doesn't restore the transaction
+# modes: the client-side retry protocol sets them once after creating that
+# savepoint. Other savepoints restore them (see savepoint_txn_modes below).
 statement ok
 ROLLBACK TO SAVEPOINT cockroach_restart
 
@@ -1437,6 +1438,153 @@ on
 
 statement error pgcode 25006 cannot execute INSERT in a read-only transaction
 INSERT INTO kv VALUES ('sp_b', 'b')
+
+statement ok
+ROLLBACK
+
+# ROLLBACK TO SAVEPOINT restores the transaction modes changed since the
+# savepoint, like SET LOCAL variables.
+statement ok
+BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+SET LOCAL lock_timeout = '1234ms'
+
+statement ok
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED
+
+statement ok
+SET LOCAL transaction_read_only = on
+
+statement ok
+SET TRANSACTION PRIORITY HIGH
+
+statement ok
+ROLLBACK TO SAVEPOINT sp1
+
+query T
+SHOW lock_timeout
+----
+0
+
+query T
+SHOW transaction_isolation
+----
+serializable
+
+query T
+SHOW transaction_read_only
+----
+off
+
+query T
+SHOW TRANSACTION PRIORITY
+----
+normal
+
+statement ok
+INSERT INTO kv VALUES ('sp_c', 'c')
+
+statement ok
+ROLLBACK
+
+# A read-only transaction switched to read-write after a savepoint is
+# read-only again once it rolls back to that savepoint.
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+SET TRANSACTION READ WRITE
+
+statement ok
+INSERT INTO kv VALUES ('sp_f', 'f')
+
+statement ok
+ROLLBACK TO SAVEPOINT sp1
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement error pgcode 25006 cannot execute INSERT in a read-only transaction
+INSERT INTO kv VALUES ('sp_f', 'f')
+
+statement ok
+ROLLBACK
+
+# After a write, from the aborted state, and with nested savepoints.
+statement ok
+BEGIN TRANSACTION READ WRITE
+
+statement ok
+INSERT INTO kv VALUES ('sp_d', 'd')
+
+statement ok
+SAVEPOINT outer_sp
+
+statement ok
+SET TRANSACTION READ ONLY
+
+statement ok
+SAVEPOINT inner_sp
+
+statement error pgcode 25006 cannot execute INSERT in a read-only transaction
+INSERT INTO kv VALUES ('sp_e', 'e')
+
+statement ok
+ROLLBACK TO SAVEPOINT inner_sp
+
+query T
+SHOW transaction_read_only
+----
+on
+
+statement ok
+ROLLBACK TO SAVEPOINT outer_sp
+
+query T
+SHOW transaction_read_only
+----
+off
+
+statement ok
+INSERT INTO kv VALUES ('sp_e', 'e')
+
+statement ok
+ROLLBACK
+
+# RELEASE SAVEPOINT keeps the modes.
+statement ok
+BEGIN TRANSACTION READ WRITE
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+SET TRANSACTION PRIORITY LOW
+
+statement ok
+SET TRANSACTION READ ONLY
+
+statement ok
+RELEASE SAVEPOINT sp1
+
+query T
+SHOW TRANSACTION PRIORITY
+----
+low
+
+query T
+SHOW transaction_read_only
+----
+on
 
 statement ok
 ROLLBACK

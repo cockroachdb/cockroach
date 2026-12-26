@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/cockroach/pkg/kv"
+	"github.com/cockroachdb/cockroach/pkg/kv/kvserver/concurrency/isolation"
 	"github.com/cockroachdb/cockroach/pkg/roachpb"
 	"github.com/cockroachdb/cockroach/pkg/sql/catalog/colinfo"
 	"github.com/cockroachdb/cockroach/pkg/sql/pgwire/pgcode"
@@ -18,6 +19,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/types"
 	"github.com/cockroachdb/cockroach/pkg/util/errorutil/unimplemented"
 	"github.com/cockroachdb/cockroach/pkg/util/fsm"
+	"github.com/cockroachdb/errors"
 )
 
 // commitOnReleaseSavepointName is the name of the savepoint with special
@@ -101,6 +103,11 @@ func (ex *connExecutor) execSavepointInOpenState(
 		commitOnRelease: commitOnRelease,
 		kvToken:         token,
 		numDDL:          ex.extraTxnState.numDDL,
+		txnModes: savepointTxnModes{
+			readOnly: ex.state.readOnly.Load(),
+			isoLevel: ex.state.mu.txn.IsoLevel(),
+			priority: ex.state.mu.txn.UserPriority(),
+		},
 	}
 	savepoints.push(sp)
 	ex.sessionDataStack.PushTopClone()
@@ -222,6 +229,10 @@ func (ex *connExecutor) execRollbackToSavepointInOpenState(
 		return ev, payload
 	}
 
+	if err := ex.restoreSavepointTxnModes(entry); err != nil {
+		return ex.makeErrEvent(err, s)
+	}
+
 	if err := ex.popSavepointsToIdx(s, idx); err != nil {
 		return ex.makeErrEvent(err, s)
 	}
@@ -313,6 +324,10 @@ func (ex *connExecutor) execRollbackToSavepointInAbortedState(
 		return ex.makeErrEvent(err, s)
 	}
 
+	if err := ex.restoreSavepointTxnModes(entry); err != nil {
+		return ex.makeErrEvent(err, s)
+	}
+
 	if mgr := ex.extraTxnState.advisoryLockManager.Load(); mgr != nil {
 		if err := mgr.OnSQLRollbackToSavepoint(idx); err != nil {
 			return ex.makeErrEvent(err, s)
@@ -382,6 +397,56 @@ type savepoint struct {
 	// more DDL statements were executed since the savepoint's creation.
 	// TODO(knz): support partial DDL cancellation in pending txns.
 	numDDL int
+
+	// txnModes are the transaction modes at the time the savepoint was created.
+	// ROLLBACK TO SAVEPOINT restores them, like it restores SET LOCAL session
+	// variables.
+	txnModes savepointTxnModes
+}
+
+// savepointTxnModes holds the transaction modes that SET TRANSACTION and SET
+// transaction_read_only/transaction_isolation/transaction_priority change.
+// They live in txnState rather than in the session data stack, so they need to
+// be saved and restored separately.
+type savepointTxnModes struct {
+	readOnly bool
+	isoLevel isolation.Level
+	priority roachpb.UserPriority
+}
+
+// restoreSavepointTxnModes restores the transaction modes saved in the given
+// savepoint. It must be called after the KV txn was rolled back to the
+// savepoint: KV refuses to change the isolation level or priority of a txn
+// that has performed operations, and the rollback restores that state too.
+//
+// Savepoints with commitOnRelease (SAVEPOINT cockroach_restart) are skipped.
+// The client-side retry protocol sets the modes once after creating that
+// savepoint and expects them to survive ROLLBACK TO SAVEPOINT
+// cockroach_restart.
+func (ex *connExecutor) restoreSavepointTxnModes(sp *savepoint) error {
+	if sp.commitOnRelease {
+		return nil
+	}
+	modes := sp.txnModes
+	if ex.state.mu.txn.IsoLevel() != modes.isoLevel {
+		if err := ex.state.setIsolationLevel(modes.isoLevel); err != nil {
+			return errors.NewAssertionErrorWithWrappedErrf(err,
+				"restoring isolation level on ROLLBACK TO SAVEPOINT")
+		}
+	}
+	if ex.state.mu.txn.UserPriority() != modes.priority {
+		if err := ex.state.setPriority(modes.priority); err != nil {
+			return errors.NewAssertionErrorWithWrappedErrf(err,
+				"restoring priority on ROLLBACK TO SAVEPOINT")
+		}
+	}
+	// The read-only flag is set directly: restoring read-write mode must not
+	// go through checkReadWriteModeChange, which refuses the switch once the
+	// txn has read data. A historical (AS OF SYSTEM TIME) txn stays read-only.
+	if modes.readOnly || !ex.state.isHistorical.Load() {
+		ex.state.readOnly.Store(modes.readOnly)
+	}
+	return nil
 }
 
 type savepointStack []savepoint
