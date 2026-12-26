@@ -3530,3 +3530,297 @@ build set=optimizer_use_lock_op_for_serializable=true
 SELECT 1 FROM families FOR SHARE SKIP LOCKED
 ----
 error (0A000): SKIP LOCKED cannot be used for tables with multiple column families
+
+# ------------------------------------------------------------------------------
+# Regression tests for #176336: joins over a view or subquery that does not
+# project the primary key of the locked table must propagate the extra key
+# columns to the lock operator.
+# ------------------------------------------------------------------------------
+
+exec-ddl
+CREATE VIEW vb AS SELECT b FROM t
+----
+
+build
+SELECT vb.b, u.a FROM vb JOIN u ON vb.b = u.c FOR UPDATE
+----
+project
+ ├── columns: b:2!null a:5!null
+ └── inner-join (hash)
+      ├── columns: b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+      ├── project
+      │    ├── columns: b:2
+      │    └── scan t
+      │         ├── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+      │         └── locking: for-update
+      ├── scan u
+      │    ├── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+      │    └── locking: for-update
+      └── filters
+           └── b:2 = c:6
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT vb.b, u.a FROM vb JOIN u ON vb.b = u.c FOR UPDATE
+----
+lock u
+ ├── columns: b:2!null a:5!null  [hidden: t.a:1!null]
+ ├── key columns: u.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-update
+ └── lock t
+      ├── columns: t.a:1!null b:2!null u.a:5!null
+      ├── key columns: t.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-update
+      └── project
+           ├── columns: t.a:1!null b:2!null u.a:5!null
+           └── inner-join (hash)
+                ├── columns: t.a:1!null b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                ├── project
+                │    ├── columns: t.a:1!null b:2
+                │    └── scan t
+                │         └── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+                ├── scan u
+                │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                └── filters
+                     └── b:2 = c:6
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT vb.b, u.a FROM u JOIN vb ON vb.b = u.c FOR UPDATE OF vb
+----
+lock t
+ ├── columns: b:6!null a:1!null  [hidden: t.a:5!null]
+ ├── key columns: t.a:5
+ ├── lock columns: (9,10)
+ ├── locking: for-update
+ └── project
+      ├── columns: u.a:1!null t.a:5!null b:6!null
+      └── inner-join (hash)
+           ├── columns: u.a:1!null c:2!null u.crdb_internal_mvcc_timestamp:3 u.tableoid:4 t.a:5!null b:6!null
+           ├── scan u
+           │    └── columns: u.a:1!null c:2 u.crdb_internal_mvcc_timestamp:3 u.tableoid:4
+           ├── project
+           │    ├── columns: t.a:5!null b:6
+           │    └── scan t
+           │         └── columns: t.a:5!null b:6 t.crdb_internal_mvcc_timestamp:7 t.tableoid:8
+           └── filters
+                └── b:6 = c:2
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT vb.b, u.a FROM u, vb WHERE vb.b = u.c FOR UPDATE
+----
+lock t
+ ├── columns: b:6!null a:1!null  [hidden: t.a:5!null]
+ ├── key columns: t.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-update
+ └── lock u
+      ├── columns: u.a:1!null t.a:5!null b:6!null
+      ├── key columns: u.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-update
+      └── project
+           ├── columns: u.a:1!null t.a:5!null b:6!null
+           └── select
+                ├── columns: u.a:1!null c:2!null u.crdb_internal_mvcc_timestamp:3 u.tableoid:4 t.a:5!null b:6!null
+                ├── inner-join (cross)
+                │    ├── columns: u.a:1!null c:2 u.crdb_internal_mvcc_timestamp:3 u.tableoid:4 t.a:5!null b:6
+                │    ├── scan u
+                │    │    └── columns: u.a:1!null c:2 u.crdb_internal_mvcc_timestamp:3 u.tableoid:4
+                │    ├── project
+                │    │    ├── columns: t.a:5!null b:6
+                │    │    └── scan t
+                │    │         └── columns: t.a:5!null b:6 t.crdb_internal_mvcc_timestamp:7 t.tableoid:8
+                │    └── filters (true)
+                └── filters
+                     └── b:6 = c:2
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT s.b, u.a FROM (SELECT b FROM t) AS s JOIN u ON s.b = u.c FOR SHARE
+----
+lock u
+ ├── columns: b:2!null a:5!null  [hidden: t.a:1!null]
+ ├── key columns: u.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-share
+ └── lock t
+      ├── columns: t.a:1!null b:2!null u.a:5!null
+      ├── key columns: t.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-share
+      └── project
+           ├── columns: t.a:1!null b:2!null u.a:5!null
+           └── inner-join (hash)
+                ├── columns: t.a:1!null b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                ├── project
+                │    ├── columns: t.a:1!null b:2
+                │    └── scan t
+                │         └── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+                ├── scan u
+                │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                └── filters
+                     └── b:2 = c:6
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT * FROM (SELECT b AS c FROM t) AS s JOIN u USING (c) FOR UPDATE
+----
+lock u
+ ├── columns: c:2!null a:5!null  [hidden: t.a:1!null]
+ ├── key columns: u.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-update
+ └── lock t
+      ├── columns: t.a:1!null b:2!null u.a:5!null
+      ├── key columns: t.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-update
+      └── project
+           ├── columns: t.a:1!null b:2!null u.a:5!null
+           └── inner-join (hash)
+                ├── columns: t.a:1!null b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                ├── project
+                │    ├── columns: t.a:1!null b:2
+                │    └── scan t
+                │         └── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+                ├── scan u
+                │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                └── filters
+                     └── b:2 = c:6
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT * FROM (SELECT b AS c FROM t) AS s NATURAL JOIN u FOR UPDATE
+----
+lock u
+ ├── columns: c:2!null a:5!null  [hidden: t.a:1!null]
+ ├── key columns: u.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-update
+ └── lock t
+      ├── columns: t.a:1!null b:2!null u.a:5!null
+      ├── key columns: t.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-update
+      └── project
+           ├── columns: t.a:1!null b:2!null u.a:5!null
+           └── inner-join (hash)
+                ├── columns: t.a:1!null b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                ├── project
+                │    ├── columns: t.a:1!null b:2
+                │    └── scan t
+                │         └── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+                ├── scan u
+                │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                └── filters
+                     └── b:2 = c:6
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT vb.b, u.a FROM vb LEFT JOIN u ON vb.b = u.c FOR UPDATE OF vb
+----
+lock t
+ ├── columns: b:2 a:5  [hidden: t.a:1!null]
+ ├── key columns: t.a:1
+ ├── lock columns: (9,10)
+ ├── locking: for-update
+ └── project
+      ├── columns: t.a:1!null b:2 u.a:5
+      └── left-join (hash)
+           ├── columns: t.a:1!null b:2 u.a:5 c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+           ├── project
+           │    ├── columns: t.a:1!null b:2
+           │    └── scan t
+           │         └── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+           ├── scan u
+           │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+           └── filters
+                └── b:2 = c:6
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT vb.b FROM (vb JOIN u ON vb.b = u.c) CROSS JOIN t AS t3 FOR UPDATE
+----
+lock t [as=t3]
+ ├── columns: b:2!null  [hidden: t.a:1!null u.a:5!null t3.a:9!null]
+ ├── key columns: t3.a:9
+ ├── lock columns: (21,22)
+ ├── locking: for-update
+ └── lock u
+      ├── columns: t.a:1!null t.b:2!null u.a:5!null t3.a:9!null
+      ├── key columns: u.a:5
+      ├── lock columns: (17,18)
+      ├── locking: for-update
+      └── lock t
+           ├── columns: t.a:1!null t.b:2!null u.a:5!null t3.a:9!null
+           ├── key columns: t.a:1
+           ├── lock columns: (13,14)
+           ├── locking: for-update
+           └── project
+                ├── columns: t.a:1!null t.b:2!null u.a:5!null t3.a:9!null
+                └── inner-join (cross)
+                     ├── columns: t.a:1!null t.b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8 t3.a:9!null t3.b:10 t3.crdb_internal_mvcc_timestamp:11 t3.tableoid:12
+                     ├── inner-join (hash)
+                     │    ├── columns: t.a:1!null t.b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                     │    ├── project
+                     │    │    ├── columns: t.a:1!null t.b:2
+                     │    │    └── scan t
+                     │    │         └── columns: t.a:1!null t.b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+                     │    ├── scan u
+                     │    │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                     │    └── filters
+                     │         └── t.b:2 = c:6
+                     ├── scan t [as=t3]
+                     │    └── columns: t3.a:9!null t3.b:10 t3.crdb_internal_mvcc_timestamp:11 t3.tableoid:12
+                     └── filters (true)
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT vb.b, u.a FROM u, LATERAL (SELECT b FROM vb WHERE vb.b = u.c) AS vb FOR UPDATE
+----
+lock t
+ ├── columns: b:6!null a:1!null  [hidden: t.a:5!null]
+ ├── key columns: t.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-update
+ └── lock u
+      ├── columns: u.a:1!null t.a:5!null b:6!null
+      ├── key columns: u.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-update
+      └── project
+           ├── columns: u.a:1!null t.a:5!null b:6!null
+           └── inner-join-apply
+                ├── columns: u.a:1!null c:2 u.crdb_internal_mvcc_timestamp:3 u.tableoid:4 t.a:5!null b:6!null
+                ├── scan u
+                │    └── columns: u.a:1!null c:2 u.crdb_internal_mvcc_timestamp:3 u.tableoid:4
+                ├── select
+                │    ├── columns: t.a:5!null b:6!null
+                │    ├── project
+                │    │    ├── columns: t.a:5!null b:6
+                │    │    └── scan t
+                │    │         └── columns: t.a:5!null b:6 t.crdb_internal_mvcc_timestamp:7 t.tableoid:8
+                │    └── filters
+                │         └── b:6 = c:2
+                └── filters (true)
+
+build set=optimizer_use_lock_op_for_serializable=true
+SELECT * FROM (SELECT s.b FROM (SELECT b FROM t) AS s JOIN u ON s.b = u.c) FOR UPDATE
+----
+lock u
+ ├── columns: b:2!null  [hidden: t.a:1!null u.a:5!null]
+ ├── key columns: u.a:5
+ ├── lock columns: (13,14)
+ ├── locking: for-update
+ └── lock t
+      ├── columns: t.a:1!null b:2!null u.a:5!null
+      ├── key columns: t.a:1
+      ├── lock columns: (9,10)
+      ├── locking: for-update
+      └── project
+           ├── columns: t.a:1!null b:2!null u.a:5!null
+           └── inner-join (hash)
+                ├── columns: t.a:1!null b:2!null u.a:5!null c:6!null u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                ├── project
+                │    ├── columns: t.a:1!null b:2
+                │    └── scan t
+                │         └── columns: t.a:1!null b:2 t.crdb_internal_mvcc_timestamp:3 t.tableoid:4
+                ├── scan u
+                │    └── columns: u.a:5!null c:6 u.crdb_internal_mvcc_timestamp:7 u.tableoid:8
+                └── filters
+                     └── b:2 = c:6

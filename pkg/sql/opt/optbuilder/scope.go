@@ -288,6 +288,28 @@ func (s *scope) addExtraColumns(cols []scopeColumn) {
 	}
 }
 
+// addLockKeyColsFromScope adds the extra columns of src that are in keyCols as
+// extra columns of this scope. A Lock operator needs all PK columns of the
+// table it locks, and a view or subquery that does not project them only
+// passes them up as extra columns (see analyzeLockArgs). Scopes that combine
+// several sources, such as joins, use this so that those columns are not lost.
+func (s *scope) addLockKeyColsFromScope(src *scope, keyCols opt.ColSet) {
+	if keyCols.Empty() || len(src.extraCols) == 0 {
+		return
+	}
+	existing := s.colSetWithExtraCols()
+	for i := range src.extraCols {
+		col := src.extraCols[i]
+		if keyCols.Contains(col.id) && !existing.Contains(col.id) {
+			// We want to reset the expression, as this becomes a pass-through
+			// column in the new scope.
+			col.scalar = nil
+			s.extraCols = append(s.extraCols, col)
+			existing.Add(col.id)
+		}
+	}
+}
+
 // addColumn adds a column to scope with the given name and typed expression.
 // It returns a pointer to the new column. The column ID and group are left
 // empty so they can be filled in later.
