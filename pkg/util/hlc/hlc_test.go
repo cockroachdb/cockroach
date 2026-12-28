@@ -657,10 +657,13 @@ func TestSleepUntilContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Millisecond)
 	defer cancel()
-	waitUntil := c.Now().Add(100000, 0)
+	waitUntil := c.Now().Add(time.Second.Nanoseconds(), 0)
 
 	err := c.SleepUntil(ctx, waitUntil)
 	require.Equal(t, context.DeadlineExceeded, err)
+	// The manual clock is frozen, so each read ticks the logical component. Allow
+	// one read in SleepUntil and one here; more means that SleepUntil is polling.
+	require.LessOrEqual(t, c.Now().Logical, waitUntil.Logical+2)
 }
 
 func BenchmarkUpdate(b *testing.B) {

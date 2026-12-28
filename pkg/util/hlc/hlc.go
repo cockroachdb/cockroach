@@ -613,7 +613,7 @@ func (c *Clock) SleepUntil(ctx context.Context, t Timestamp) error {
 		if t.LessEq(now) {
 			return nil
 		}
-		d := now.GoTime().Sub(t.GoTime())
+		d := t.GoTime().Sub(now.GoTime())
 		if d < minSleep {
 			d = minSleep
 		} else if d > maxSleep {
