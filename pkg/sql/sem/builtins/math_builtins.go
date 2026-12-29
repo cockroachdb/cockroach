@@ -745,13 +745,11 @@ var mathBuiltins = map[string]builtinDefinition{
 						"lower bound cannot equal upper bound",
 					)
 				}
-				if math.IsInf(operand, 1) {
-					return tree.NewDInt(tree.DInt(count + 1)), nil
+				bucket, err := widthBucket(operand, b1, b2, count)
+				if err != nil {
+					return nil, err
 				}
-				if math.IsInf(operand, -1) {
-					return tree.NewDInt(tree.DInt(0)), nil
-				}
-				return tree.NewDInt(tree.DInt(widthBucket(operand, b1, b2, count))), nil
+				return tree.NewDInt(tree.DInt(bucket)), nil
 			},
 			Info: "return the bucket number to which operand would be assigned in a histogram having count " +
 				"equal-width buckets spanning the range b1 to b2. Returns 0 or count+1 for an input outside that range.",
@@ -778,7 +776,11 @@ var mathBuiltins = map[string]builtinDefinition{
 						"lower bound cannot equal upper bound",
 					)
 				}
-				return tree.NewDInt(tree.DInt(widthBucket(operand, b1, b2, count))), nil
+				bucket, err := widthBucket(operand, b1, b2, count)
+				if err != nil {
+					return nil, err
+				}
+				return tree.NewDInt(tree.DInt(bucket)), nil
 			},
 			Info: "return the bucket number to which operand would be assigned in a histogram having count " +
 				"equal-width buckets spanning the range b1 to b2.",
@@ -1228,20 +1230,29 @@ func decimalScale(d *apd.Decimal) int32 {
 }
 
 // widthBucket returns the bucket number to which operand would be assigned in a histogram having count
-// equal-width buckets spanning the range b1 to b2
-func widthBucket(operand float64, b1 float64, b2 float64, count int) int {
-	bucket := 0
-	if (b1 < b2 && operand > b2) || (b1 > b2 && operand < b2) {
-		return count + 1
+// equal-width buckets spanning the range b1 to b2, which includes b1 but not
+// b2. Errors with bigint-out-of-range when the result is count+1 and does not
+// fit in an int.
+func widthBucket(operand float64, b1 float64, b2 float64, count int) (int, error) {
+	if (b1 < b2 && operand >= b2) || (b1 > b2 && operand <= b2) {
+		if count == math.MaxInt {
+			return 0, errIntOutOfRange
+		}
+		return count + 1, nil
 	}
 
 	if (b1 < b2 && operand < b1) || (b1 > b2 && operand > b1) {
-		return 0
+		return 0, nil
 	}
 
 	width := (b2 - b1) / float64(count)
 	difference := operand - b1
-	bucket = int(math.Floor(difference/width) + 1)
-
-	return bucket
+	bucket := math.Floor(difference/width) + 1
+	// The operand is inside the range, so its bucket is at most count. For counts
+	// close to math.MaxInt, float rounding can still produce 2^63, which would
+	// overflow the conversion to int.
+	if bucket >= math.MaxInt {
+		return count, nil
+	}
+	return int(bucket), nil
 }
