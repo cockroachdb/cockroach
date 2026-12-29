@@ -76,6 +76,7 @@ import (
 	"github.com/cockroachdb/cockroach/pkg/sql/types"
 	"github.com/cockroachdb/cockroach/pkg/storage"
 	"github.com/cockroachdb/cockroach/pkg/util"
+	"github.com/cockroachdb/cockroach/pkg/util/arith"
 	"github.com/cockroachdb/cockroach/pkg/util/bitarray"
 	"github.com/cockroachdb/cockroach/pkg/util/duration"
 	"github.com/cockroachdb/cockroach/pkg/util/encoding"
@@ -11870,6 +11871,10 @@ func overlay(s, to string, pos, size int) (tree.Datum, error) {
 	if pos < 1 {
 		return nil, pgerror.Newf(
 			pgcode.InvalidParameterValue, "non-positive substring length not allowed: %d", pos)
+	}
+	// PostgreSQL adds the count to the 1-indexed start and errors out on overflow.
+	if _, ok := arith.AddWithOverflow(int64(pos), int64(size)); !ok {
+		return nil, tree.ErrIntOutOfRange
 	}
 	pos--
 

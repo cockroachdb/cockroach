@@ -738,6 +738,37 @@ SELECT overlay('💩123456789' placing 'xxxxÂ' from 3 for 3)
 query error non-positive substring length not allowed: -1
 SELECT overlay('123456789' placing 'xxxx' from -1 for 6)
 
+# Like PostgreSQL, overlay returns an error if start + count overflows.
+query T
+SELECT overlay('123456789' placing 'xxxx' from 3 for 9223372036854775804)
+----
+12xxxx
+
+query error pgcode 22003 integer out of range
+SELECT overlay('123456789' placing 'xxxx' from 3 for 9223372036854775805)
+
+query error pgcode 22003 integer out of range
+SELECT overlay('123456789' placing 'xxxx' from 3 for 9223372036854775806)
+
+query error pgcode 22003 integer out of range
+SELECT overlay('123456789' placing 'xxxx' from 3 for 9223372036854775807)
+
+query T
+SELECT overlay('123456789' placing 'xxxx' from 3 for -9223372036854775807)
+----
+12xxxx123456789
+
+query T
+SELECT overlay('123456789' placing 'xxxx' from 9223372036854775807 for 0)
+----
+123456789xxxx
+
+query error pgcode 22003 integer out of range
+SELECT overlay('123456789' placing 'xxxx' from 9223372036854775807 for 1)
+
+query error pgcode 22003 integer out of range
+SELECT overlay('123456789' placing 'xxxx' from 9223372036854775807)
+
 query T
 SELECT btrim('xyxtrimyyx', 'xy')
 ----
