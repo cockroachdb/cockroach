@@ -27,13 +27,17 @@ func TestFloatWidthBucket(t *testing.T) {
 		{-3.0, -5, 5, 10, 3},
 		{1, 1, 10, 2, 1},  // minimum should be inclusive
 		{10, 1, 10, 2, 3}, // maximum should be exclusive
+		{3, -6, 3, 7, 8},  // maximum should be exclusive despite rounding
 		{4, 10, 1, 4, 3},
 		{11, 10, 1, 4, 0},
 		{0, 10, 1, 4, 5},
 	}
 
 	for _, tc := range testCases {
-		got := widthBucket(tc.operand, tc.b1, tc.b2, tc.count)
+		got, err := widthBucket(tc.operand, tc.b1, tc.b2, tc.count)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got != tc.expected {
 			t.Errorf("expected %d, found %d", tc.expected, got)
 		}

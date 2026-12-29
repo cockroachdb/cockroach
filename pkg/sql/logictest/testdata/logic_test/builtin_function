@@ -3021,6 +3021,82 @@ SELECT width_bucket(3, 5, 5, 10)
 statement error pgcode 2201G pq: lower bound cannot equal upper bound
 SELECT width_bucket(5, 5, 5, 10)
 
+# An operand at or past the upper bound belongs to bucket count+1, which does
+# not fit in an INT8 when count is the maximum INT8 value.
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(5.0, 3.0, 4.0, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(4.0, 3.0, 4.0, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(0.0, 4.0, 3.0, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(3.0, 4.0, 3.0, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket('Infinity'::numeric, 3.0, 4.0, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(5, 3, 4, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(4, 3, 4, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(0, 4, 3, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket(3, 4, 3, 9223372036854775807)
+
+statement error pgcode 22003 pq: bigint out of range
+SELECT width_bucket('-Infinity'::numeric, 4.0, 3.0, 9223372036854775807)
+
+query II
+SELECT width_bucket('Infinity'::numeric, 4.0, 3.0, 10),
+       width_bucket('-Infinity'::numeric, 4.0, 3.0, 10)
+----
+0  11
+
+# The largest count for which count+1 still fits.
+query IIIIII
+SELECT width_bucket(5.0, 3.0, 4.0, 9223372036854775806),
+       width_bucket(4.0, 3.0, 4.0, 9223372036854775806),
+       width_bucket('Infinity'::numeric, 3.0, 4.0, 9223372036854775806),
+       width_bucket(5, 3, 4, 9223372036854775806),
+       width_bucket(4, 3, 4, 9223372036854775806),
+       width_bucket(0, 4, 3, 9223372036854775806)
+----
+9223372036854775807  9223372036854775807  9223372036854775807  9223372036854775807  9223372036854775807  9223372036854775807
+
+# The maximum count is still valid for operands below or inside the range.
+query IIIIII
+SELECT width_bucket(2.0, 3.0, 4.0, 9223372036854775807),
+       width_bucket('-Infinity'::numeric, 3.0, 4.0, 9223372036854775807),
+       width_bucket(5.0, 4.0, 3.0, 9223372036854775807),
+       width_bucket(2, 3, 4, 9223372036854775807),
+       width_bucket(5, 4, 3, 9223372036854775807),
+       width_bucket(3, 3, 4, 9223372036854775807)
+----
+0  0  0  0  0  1
+
+query IIII
+SELECT width_bucket(3.5, 3.0, 4.0, 9223372036854775807),
+       width_bucket(3.5, 4.0, 3.0, 9223372036854775807),
+       width_bucket(4, 3, 5, 9223372036854775807),
+       width_bucket(4, 5, 3, 9223372036854775807)
+----
+4611686018427387904  4611686018427387904  4611686018427387904  4611686018427387904
+
+# The operand is inside the range, but operand - b1 rounds up to b2 - b1 in
+# floating point. It must land in the last bucket rather than overflow.
+query II
+SELECT width_bucket(0.9999999999999999, -1.0, 1.0, 9223372036854775807),
+       width_bucket(9007199254740991, -9007199254740992, 9007199254740992, 9223372036854775807)
+----
+9223372036854775807  9223372036854775807
+
 
 # Sanity check pg_type_is_visible.
 query BBB
