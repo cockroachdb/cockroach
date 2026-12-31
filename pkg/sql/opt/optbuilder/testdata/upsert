@@ -2899,6 +2899,32 @@ upsert multi_col_fam_checks
       └── projections
            └── upsert_b:17 < upsert_c:18 [as=check1:20]
 
+# A check over a virtual computed column whose sources span multiple column
+# families must fail the same way under read committed when an upsert updates
+# only one of those families.
+exec-ddl
+CREATE TABLE multi_col_fam_virtual_check (
+  a INT PRIMARY KEY,
+  b INT,
+  c INT AS (a + b) VIRTUAL,
+  CONSTRAINT small CHECK (c < 10),
+  FAMILY (a),
+  FAMILY (b)
+)
+----
+
+build isolation=ReadCommitted
+INSERT INTO multi_col_fam_virtual_check (a, b) VALUES (1, 6)
+ON CONFLICT (a) DO UPDATE SET a = excluded.a
+----
+error (0A000): unimplemented: multi-column-family check constraints are not yet supported under read committed isolation
+
+build isolation=ReadCommitted
+INSERT INTO multi_col_fam_virtual_check (a, b) VALUES (1, 6)
+ON CONFLICT (a) DO UPDATE SET b = excluded.b
+----
+error (0A000): unimplemented: multi-column-family check constraints are not yet supported under read committed isolation
+
 # ------------------------------------------------------------------------------
 # Test assignment casts.
 # ------------------------------------------------------------------------------
