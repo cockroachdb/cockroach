@@ -238,3 +238,51 @@ func testStats(t *testing.T, s *props.Statistics, expectedStats string) {
 		t.Fatalf("\nexpected: %s\nactual  : %s", expectedStats, actual)
 	}
 }
+
+// TestAvgColSizeFromNewestStatistic verifies that when multiple statistics
+// exist for the same column, the average column size is taken from the newest
+// statistic (statistics are ordered most-recent-first), matching how distinct
+// counts, null counts, and histograms are picked.
+func TestAvgColSizeFromNewestStatistic(t *testing.T) {
+	evalCtx := eval.MakeTestingEvalContext(cluster.MakeTestingClusterSettings())
+
+	catalog := testcat.New()
+	if _, err := catalog.ExecuteDDL("CREATE TABLE t (a INT, b INT)"); err != nil {
+		t.Fatal(err)
+	}
+	// Two statistics for column a: the first (newest, avg_size 1000) must win
+	// over the second (older, avg_size 10).
+	if _, err := catalog.ExecuteDDL(
+		`ALTER TABLE t INJECT STATISTICS '[
+		{
+			"columns": ["a"],
+			"created_at": "2024-02-01 1:00:00.00000+00:00",
+			"row_count": 1000,
+			"distinct_count": 100,
+			"avg_size": 1000
+		},
+		{
+			"columns": ["a"],
+			"created_at": "2024-01-01 1:00:00.00000+00:00",
+			"row_count": 1000,
+			"distinct_count": 100,
+			"avg_size": 10
+		}
+	]'`); err != nil {
+		t.Fatal(err)
+	}
+
+	var mem Memo
+	mem.Init(context.Background(), &evalCtx)
+	tn := tree.NewUnqualifiedTableName("t")
+	tab := catalog.Table(tn)
+	tabID := mem.Metadata().AddTable(tab, tn)
+
+	sb := &statisticsBuilder{}
+	sb.init(context.Background(), &evalCtx, &mem)
+	stats := sb.makeTableStatistics(tabID)
+
+	if got := stats.AvgColSizes[0]; got != 1000 {
+		t.Fatalf("expected AvgColSizes[0] = 1000 (newest statistic), got %d", got)
+	}
+}
