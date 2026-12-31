@@ -318,7 +318,7 @@ func (md *Metadata) CopyFrom(from *Metadata, copyScalarFn func(Expr) Expr) {
 
 		// ...except for the regionConfig annotation.
 		tabID := from.tables[i].MetaID
-		regionConfig, ok := md.TableAnnotation(tabID, regionConfigAnnID).(*multiregion.RegionConfig)
+		regionConfig, ok := from.TableAnnotation(tabID, regionConfigAnnID).(*multiregion.RegionConfig)
 		if ok {
 			// Don't waste time looking up a database descriptor and constructing a
 			// RegionConfig more than once for a given table.

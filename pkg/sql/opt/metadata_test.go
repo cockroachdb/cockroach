@@ -508,6 +508,38 @@ func TestTableMeta_GetRegionsInDatabase(t *testing.T) {
 	}
 }
 
+// TestMetadataCopyFromPreservesRegionConfigAnnotation verifies that
+// Metadata.CopyFrom carries over the cached multiregion RegionConfig
+// annotation to the copied metadata.
+func TestMetadataCopyFromPreservesRegionConfigAnnotation(t *testing.T) {
+	cat := testcat.New()
+	_, err := cat.ExecuteDDL("CREATE TABLE a (b BOOL)")
+	require.NoError(t, err)
+
+	var md opt.Metadata
+	tn := tree.NewUnqualifiedTableName("a")
+	tab := cat.Table(tn)
+	tab.DatabaseID = 1 // must be non-zero to trigger the region lookup
+	a := md.AddTable(tab, tn)
+	tab.SetMultiRegion(true)
+
+	// Populate the cached region config annotation in the source metadata.
+	p1 := &fakeGetMultiregionConfigPlanner{}
+	_, exists := md.TableMeta(a).GetRegionsInDatabase(context.Background(), p1)
+	require.False(t, exists)
+	require.Equal(t, 1, p1.getMultiregionConfigCalled)
+
+	var mdCopy opt.Metadata
+	mdCopy.CopyFrom(&md, func(e opt.Expr) opt.Expr { return e })
+
+	// The annotation must have been carried over, so the planner must not
+	// be consulted again for the copied table metadata.
+	p2 := &fakeGetMultiregionConfigPlanner{}
+	_, exists = mdCopy.TableMeta(a).GetRegionsInDatabase(context.Background(), p2)
+	require.False(t, exists)
+	require.Equal(t, 0, p2.getMultiregionConfigCalled)
+}
+
 type fakeGetMultiregionConfigPlanner struct {
 	eval.Planner
 	getMultiregionConfigCalled int
