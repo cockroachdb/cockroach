@@ -1203,10 +1203,16 @@ func (mb *mutationBuilder) addCheckConstraintCols(
 				//   we need a lock. But we're not currently taking that lock.
 				if mb.b.evalCtx.TxnIsoLevel != isolation.Serializable {
 					// Find the columns referenced in the check constraint that are being
-					// read and updated.
+					// read and updated. Virtual computed columns referenced by the
+					// check are replaced by the columns their expressions depend on:
+					// a virtual column belongs to no column family, but its value
+					// depends on the families of the columns it references.
 					var readColOrds, updateColOrds intsets.Fast
+					var checkColOrds intsets.Fast
 					for j, n := 0, check.ColumnCount(); j < n; j++ {
-						ord := check.ColumnOrdinal(j)
+						mb.addColumnAndVirtualDeps(check.ColumnOrdinal(j), &checkColOrds)
+					}
+					for ord, ok := checkColOrds.Next(0); ok; ord, ok = checkColOrds.Next(ord + 1) {
 						if mb.fetchColIDs[ord] != 0 {
 							readColOrds.Add(ord)
 						}
@@ -1232,6 +1238,50 @@ func (mb *mutationBuilder) addCheckConstraintCols(
 		mb.b.constructProjectForScope(mb.outScope, projectionsScope)
 		mb.outScope = projectionsScope
 	}
+}
+
+// addColumnAndVirtualDeps adds the column with the given ordinal to colOrds.
+// If the column is a virtual computed column, it is replaced by the ordinals
+// of the columns referenced by its expression (added recursively): a virtual
+// column is not stored, so even though it may be listed in a column family,
+// updating a source column changes its value without writing that family.
+// Only the families of the source columns are relevant to whether a check
+// over the virtual column can be enforced under read committed isolation.
+func (mb *mutationBuilder) addColumnAndVirtualDeps(ord int, colOrds *intsets.Fast) {
+	if colOrds.Contains(ord) {
+		return
+	}
+	if !mb.tab.Column(ord).IsVirtualComputed() {
+		colOrds.Add(ord)
+		return
+	}
+	// The expression of a virtual computed column is stored in the metadata of
+	// the table read by the mutation's input scan, which for UPSERT is not
+	// the mutation's target table metadata (mb.tabID). Resolve it through the
+	// fetch columns.
+	var fetchTabID opt.TableID
+	for _, colID := range mb.fetchColIDs {
+		if colID != 0 {
+			fetchTabID = mb.md.ColumnMeta(colID).Table
+			break
+		}
+	}
+	if fetchTabID == 0 {
+		colOrds.Add(ord)
+		return
+	}
+	scalar, ok := mb.md.TableMeta(fetchTabID).ComputedColExpr(fetchTabID.ColumnID(ord))
+	if !ok {
+		// ComputedCols omits columns whose expressions contain non-immutable
+		// operators; fall back to treating the column on its own.
+		colOrds.Add(ord)
+		return
+	}
+	var sharedProps props.Shared
+	memo.BuildSharedProps(scalar, &sharedProps, mb.b.evalCtx)
+	sharedProps.OuterCols.ForEach(func(colID opt.ColumnID) {
+		mb.addColumnAndVirtualDeps(fetchTabID.ColumnOrdinal(colID), colOrds)
+	})
 }
 
 // buildRLSCheckConstraint returns a RLS specific check constraint that is used
