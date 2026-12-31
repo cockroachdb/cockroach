@@ -737,7 +737,11 @@ func (sb *statisticsBuilder) makeTableStatistics(tabID opt.TableID) *props.Stati
 				if stats.AvgColSizes == nil {
 					stats.AvgColSizes = make([]uint64, tab.ColumnCount())
 				}
-				stats.AvgColSizes[colOrd] = stat.AvgSize()
+				// Statistics are ordered most-recent-first, so only take the
+				// average size from the first (newest) statistic that has one.
+				if stats.AvgColSizes[colOrd] == 0 {
+					stats.AvgColSizes[colOrd] = stat.AvgSize()
+				}
 			}
 
 			needHistogram := cols.Len() == 1 && len(stat.Histogram()) > 0 &&
