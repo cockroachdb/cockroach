@@ -208,6 +208,10 @@ func (p *pulsarSink) EmitResolvedTimestamp(
 		return err
 	}
 
+	// The resolved message is counted only once it has been delivered to every
+	// topic.
+	recordResolved := p.metrics.recordResolvedCallback()
+
 	// Emit resolved timestamps for each topic.
 	err = p.topicNamer.Each(func(topicName string) error {
 		if _, ok := p.topicProducers[topicName]; !ok {
@@ -230,9 +234,11 @@ func (p *pulsarSink) EmitResolvedTimestamp(
 		return err
 	}
 
+	// SendAsync reports failures through setError, which Flush checks.
 	if err = p.Flush(ctx); err != nil {
 		return err
 	}
+	recordResolved()
 	return nil
 }
 
