@@ -239,7 +239,14 @@ func (s *batchingSink) EmitResolvedTimestamp(
 		return err
 	}
 
-	return s.client.FlushResolvedPayload(ctx, data, s.topicNamer.Each, s.retryOpts)
+	// The resolved message is counted only once it has been delivered, and only
+	// once however many topics or attempts that took.
+	recordResolved := s.metrics.recordResolvedCallback()
+	if err := s.client.FlushResolvedPayload(ctx, data, s.topicNamer.Each, s.retryOpts); err != nil {
+		return err
+	}
+	recordResolved()
+	return nil
 }
 
 // Close implements the Sink interface.

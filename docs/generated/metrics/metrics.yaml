@@ -321,7 +321,7 @@ layers:
       owner: cockroachdb/cdc
     - name: changefeed.emitted_messages
       exported_name: changefeed_emitted_messages
-      description: Messages emitted by all feeds
+      description: Messages emitted by all feeds, including row and resolved timestamp messages
       y_axis_label: Messages
       type: COUNTER
       unit: COUNT

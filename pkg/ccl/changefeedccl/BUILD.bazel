@@ -213,6 +213,7 @@ go_test(
         "alter_changefeed_test.go",
         "backfill_stats_collector_test.go",
         "batching_sink_bench_test.go",
+        "batching_sink_test.go",
         "changefeed_dist_test.go",
         "changefeed_job_info_test.go",
         "changefeed_memory_test.go",

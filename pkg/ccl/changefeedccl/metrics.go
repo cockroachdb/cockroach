@@ -140,6 +140,12 @@ type metricsRecorder interface {
 	recordInternalRetry(int64, bool)
 	recordOneMessage() recordOneMessageCallback
 	recordEmittedBatch(startTime crtime.Mono, numMessages int, mvcc hlc.Timestamp, bytes int, compressedBytes int)
+	// recordResolvedCallback is called before emitting a resolved timestamp
+	// message. Calling the returned function counts one message in
+	// changefeed.emitted_messages. batchingSink and pulsarSink call it only
+	// after successful delivery. The other sinks defer it, so they also count
+	// emits which fail, and the (v1) kafka sink counts once the messages are
+	// enqueued rather than acknowledged.
 	recordResolvedCallback() func()
 	recordFlushRequestCallback() func()
 	getBackfillCallback() func() func()
@@ -931,7 +937,7 @@ func jobIDAndScopeLabels(jobID jobspb.JobID, scope string) map[string]string {
 func newAggregateMetrics(histogramWindow time.Duration, lookup *cidr.Lookup) *AggMetrics {
 	metaChangefeedEmittedMessages := metric.Metadata{
 		Name:        "changefeed.emitted_messages",
-		Help:        "Messages emitted by all feeds",
+		Help:        "Messages emitted by all feeds, including row and resolved timestamp messages",
 		Measurement: "Messages",
 		Unit:        metric.Unit_COUNT,
 		Visibility:  metric.Metadata_ESSENTIAL,
